@@ -8,6 +8,7 @@ from decimal import Decimal
 import http.server
 import json
 import os
+import socket
 import socketserver
 import subprocess
 import urllib.parse
@@ -44,6 +45,19 @@ DB_USER = os.environ.get("MYSQL_USER", "root")
 DB_PASS = os.environ.get("CANTEEN_DB_PASSWORD")
 DB_NAME = os.environ.get("MYSQL_DATABASE", "smart_canteen")
 USE_POSTGRES = bool(DATABASE_URL)
+
+
+def get_lan_ip():
+    """Return the machine's local network IPv4 address for phone-scannable QR URLs."""
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.settimeout(0.5)
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except Exception:
+        return "127.0.0.1"
 
 if USE_POSTGRES:
     import psycopg2
@@ -340,6 +354,44 @@ class CanteenApiHandler(http.server.SimpleHTTPRequestHandler):
                         "data": rows,
                     })
 
+                elif path == "/api/server-info":
+                    self.send_json_response({"success": True, "lan_ip": get_lan_ip(), "port": PORT})
+
+                elif path == "/api/orders/payment-status":
+                    query_params = urllib.parse.parse_qs(parsed.query)
+                    order_id = query_params.get("order_id", [None])[0]
+                    if not order_id:
+                        self.send_json_response({"success": False, "error": "order_id is required"}, 400)
+                        return
+                    oid = int(order_id)
+                    rows = run_query(
+                        """
+                        SELECT o.order_id, o.user_id, u.name AS student_name, o.order_type, o.status,
+                               o.payment_method, o.payment_status, o.total_price, o.created_at
+                        FROM orders o
+                        LEFT JOIN users u ON o.user_id = u.user_id
+                        WHERE o.order_id = %s
+                        LIMIT 1
+                        """,
+                        f"""
+                        SELECT o.order_id, o.user_id, u.name AS student_name, o.order_type, o.status,
+                               o.payment_method, o.payment_status, o.total_price, o.created_at
+                        FROM orders o
+                        LEFT JOIN users u ON o.user_id = u.user_id
+                        WHERE o.order_id = {oid}
+                        LIMIT 1
+                        """,
+                        params=(oid,),
+                    )
+                    if not rows:
+                        self.send_json_response({"success": False, "error": "Order not found"}, 404)
+                        return
+                    order = rows[0]
+                    order["order_id"] = int(order["order_id"])
+                    order["user_id"] = int(order["user_id"])
+                    order["total_price"] = float(order["total_price"])
+                    self.send_json_response({"success": True, "order": order})
+
                 elif path == "/api/menu":
                     rows = run_query(
                         "SELECT food_id, food_name, category, price, available FROM menu ORDER BY food_id ASC"
@@ -628,6 +680,24 @@ class CanteenApiHandler(http.server.SimpleHTTPRequestHandler):
                     fetch=False,
                 )
                 self.send_json_response({"success": True, "order_id": order_id, "payment_status": new_payment_status})
+
+            elif path == "/api/orders/confirm-upi":
+                order_id = int(body.get("order_id"))
+                rows = run_query(
+                    "SELECT order_id, payment_status FROM orders WHERE order_id = %s LIMIT 1",
+                    f"SELECT order_id, payment_status FROM orders WHERE order_id = {order_id} LIMIT 1",
+                    params=(order_id,),
+                )
+                if not rows:
+                    self.send_json_response({"success": False, "error": "Order not found"}, 404)
+                    return
+                run_query(
+                    "UPDATE orders SET payment_status = 'Paid', payment_method = 'Online / UPI' WHERE order_id = %s",
+                    f"UPDATE orders SET payment_status = 'Paid', payment_method = 'Online / UPI' WHERE order_id = {order_id}",
+                    params=(order_id,),
+                    fetch=False,
+                )
+                self.send_json_response({"success": True, "order_id": order_id, "payment_status": "Paid"})
 
             elif path == "/api/orders/process-next":
                 queue_type = body.get("queue", "any")

@@ -303,7 +303,7 @@
             </label>
             <label class="payment-radio-option">
               <input type="radio" name="payment_method" value="Online / UPI">
-              <span class="radio-label">📱 Online / UPI (Demo)</span>
+              <span class="radio-label">📱 Online / UPI (QR Scan)</span>
             </label>
           </div>
           <p class="field-hint" style="font-size: 11px; margin-top: 4px;">Status will be tracked as <strong>Pending</strong> until verified by staff.</p>
@@ -454,6 +454,44 @@
     </div>
   </div>
 
+  <!-- UPI QR PAYMENT MODAL -->
+  <div id="upi-qr-modal" class="modal-overlay hidden" onclick="handleModalBackdrop(event, 'upi-qr-modal')">
+    <div class="modal-content" style="max-width: 420px; text-align: center;">
+      <div class="modal-header">
+        <h3>📱 Scan &amp; Pay via UPI</h3>
+        <button class="btn-close" onclick="closeUpiQrModal()">✕</button>
+      </div>
+      <div style="padding: 22px 24px;">
+        <div id="upi-qr-pending-view">
+          <p class="field-hint" style="margin-bottom: 12px;">
+            Scan this QR code with your phone camera to open the payment page.
+          </p>
+          <div style="font-size: 14px; font-weight: 600; margin-bottom: 14px;">
+            Order <span id="upi-order-id">#--</span> • <span id="upi-order-amount" class="highlight-price">₹0.00</span>
+          </div>
+          <div id="upi-qr-code" style="display: inline-block; padding: 14px; background: #ffffff; border-radius: 14px; margin-bottom: 14px; box-shadow: 0 6px 20px rgba(0,0,0,0.2);"></div>
+          <div id="upi-payment-status-badge" style="font-size: 13px; color: #f59e0b; font-weight: 600; margin-bottom: 12px;">
+            ⏳ Waiting for payment confirmation...
+          </div>
+          <div style="margin-bottom: 14px;">
+            <a id="upi-fallback-link" href="#" target="_blank" style="font-size: 12px; color: #38bdf8; word-break: break-all;">Open Payment Link</a>
+          </div>
+          <button class="btn btn-outline btn-block" onclick="closeUpiQrModal()">Close / Pay Later</button>
+        </div>
+
+        <div id="upi-qr-completed-view" class="hidden">
+          <div style="width: 64px; height: 64px; border-radius: 50%; background: rgba(34,197,94,0.18); border: 2px solid #22c55e; color: #22c55e; font-size: 32px; display: flex; align-items: center; justify-content: center; margin: 0 auto 14px;">✓</div>
+          <h3 style="color: #22c55e; margin-bottom: 6px;">Payment Completed!</h3>
+          <p class="field-hint" style="margin-bottom: 18px;">
+            Order <strong id="upi-done-order-id">#--</strong> (<strong id="upi-done-amount">₹0.00</strong>) has been paid via UPI.
+          </p>
+          <button class="btn btn-primary btn-block" onclick="closeUpiQrModal()">Done</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

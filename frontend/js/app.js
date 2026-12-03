@@ -3,7 +3,7 @@
  * Handles State, Cart, Undo Stack, REST API Sync, and Role-Based Dashboards
  */
 
-// Dynamic API Base URL (works seamlessly on Antideploy, localhost, or custom port/proxy)
+// Dynamic API Base URL (works seamlessly whether hosted on port 8000 or custom port/proxy)
 const API_BASE = window.location.protocol.startsWith('http')
   ? `${window.location.origin}/api`
   : 'http://localhost:8000/api';
@@ -508,6 +508,10 @@ async function checkoutOrder() {
       toggleCartModal();
       loadQueueStats();
       showSection('orders-section');
+
+      if (paymentMethod === 'Online / UPI') {
+        openUpiQrModal(data.order_id, data.total_price);
+      }
     } else {
       showToast(data.error || 'Failed to place order', 'error');
     }
@@ -1046,4 +1050,93 @@ function showToast(msg, type = 'info') {
     toast.style.opacity = '0';
     setTimeout(() => toast.remove(), 250);
   }, 3500);
+}
+
+
+// ==========================================
+// UPI QR CODE PAYMENT MODAL & POLLING
+// ==========================================
+let upiPollInterval = null;
+
+async function openUpiQrModal(orderId, totalPrice) {
+  const modal = document.getElementById('upi-qr-modal');
+  const pendingView = document.getElementById('upi-qr-pending-view');
+  const completedView = document.getElementById('upi-qr-completed-view');
+  const qrContainer = document.getElementById('upi-qr-code');
+  const fallbackLink = document.getElementById('upi-fallback-link');
+
+  if (!modal || !qrContainer) return;
+
+  const formattedAmt = `₹${Number(totalPrice).toFixed(2)}`;
+  document.getElementById('upi-order-id').textContent = `#${orderId}`;
+  document.getElementById('upi-order-amount').textContent = formattedAmt;
+  document.getElementById('upi-done-order-id').textContent = `#${orderId}`;
+  document.getElementById('upi-done-amount').textContent = formattedAmt;
+
+  pendingView.classList.remove('hidden');
+  completedView.classList.add('hidden');
+  qrContainer.innerHTML = '';
+
+  // Use LAN IP when accessed from localhost so a phone on the same Wi-Fi can scan & open the link
+  let baseUrl = window.location.origin;
+  if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
+    try {
+      const infoRes = await fetch(`${API_BASE}/server-info`);
+      const info = await infoRes.json();
+      if (info.success && info.lan_ip && info.lan_ip !== '127.0.0.1') {
+        baseUrl = `http://${info.lan_ip}:${info.port || 8000}`;
+      }
+    } catch (e) {
+      // Fallback to window.location.origin
+    }
+  }
+
+  const payUrl = `${baseUrl}/pay.html?order_id=${orderId}`;
+  fallbackLink.href = payUrl;
+  fallbackLink.textContent = payUrl;
+
+  if (typeof QRCode !== 'undefined') {
+    new QRCode(qrContainer, {
+      text: payUrl,
+      width: 200,
+      height: 200,
+      colorDark: '#0f172a',
+      colorLight: '#ffffff',
+      correctLevel: QRCode.CorrectLevel.M
+    });
+  } else {
+    qrContainer.innerHTML = `<p style="color:#0f172a;font-size:12px;">QR library unavailable. Use the link below.</p>`;
+  }
+
+  modal.classList.remove('hidden');
+
+  if (upiPollInterval) clearInterval(upiPollInterval);
+  upiPollInterval = setInterval(async () => {
+    try {
+      const res = await fetch(`${API_BASE}/orders/payment-status?order_id=${orderId}`);
+      const data = await res.json();
+      if (data.success && data.order && data.order.payment_status === 'Paid') {
+        clearInterval(upiPollInterval);
+        upiPollInterval = null;
+        pendingView.classList.add('hidden');
+        completedView.classList.remove('hidden');
+        showToast(`UPI Payment completed for Order #${orderId}!`, 'success');
+        loadUserOrders();
+        if (state.user && state.user.role === 'admin') {
+          loadAdminData();
+        }
+      }
+    } catch (e) {
+      // Ignore transient poll errors
+    }
+  }, 2000);
+}
+
+function closeUpiQrModal() {
+  const modal = document.getElementById('upi-qr-modal');
+  if (modal) modal.classList.add('hidden');
+  if (upiPollInterval) {
+    clearInterval(upiPollInterval);
+    upiPollInterval = null;
+  }
 }
