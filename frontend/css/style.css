@@ -133,6 +133,7 @@ h1, h2, h3, h4, .brand-text {
   align-items: center;
   gap: 8px;
   background: var(--surface);
+  color: var(--text-main);
   border: 1.5px solid var(--border);
   padding: 8px 16px;
   border-radius: var(--radius-full);
@@ -141,6 +142,27 @@ h1, h2, h3, h4, .brand-text {
   cursor: pointer;
   box-shadow: var(--shadow-sm);
   transition: var(--transition);
+}
+
+.theme-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--surface);
+  color: var(--text-main);
+  border: 1.5px solid var(--border);
+  padding: 8px 14px;
+  border-radius: var(--radius-full);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: var(--shadow-sm);
+  transition: var(--transition);
+}
+
+.theme-toggle-btn:hover {
+  border-color: var(--primary);
+  background: var(--primary-bg);
 }
 
 .cart-btn:hover {
@@ -1171,6 +1193,142 @@ h1, h2, h3, h4, .brand-text {
 .toast.success { background: #15803d; }
 .toast.error { background: #b91c1c; }
 .toast.warning { background: #b45309; }
+
+.bulk-warning-banner {
+  background: #fef2f2;
+  color: #991b1b;
+  border: 1.5px solid #fca5a5;
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  margin-bottom: 12px;
+}
+
+/* NIGHT / DARK MODE */
+[data-theme="dark"] {
+  --primary: #fb923c;
+  --primary-light: #fdba74;
+  --primary-dark: #fed7aa;
+  --primary-bg: rgba(251, 146, 60, 0.14);
+  --secondary: #4ade80;
+  --secondary-light: rgba(74, 222, 128, 0.15);
+  --bg: #0b1120;
+  --surface: #111827;
+  --surface-alt: #1e293b;
+  --text-main: #f1f5f9;
+  --text-muted: #94a3b8;
+  --border: #334155;
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 12px 28px rgba(0, 0, 0, 0.6);
+}
+
+[data-theme="dark"] .navbar {
+  background: rgba(17, 24, 39, 0.92);
+}
+
+[data-theme="dark"] .hero-banner {
+  background: linear-gradient(135deg, #1e1b2e 0%, #2a1810 100%);
+  border-color: #7c2d12;
+}
+
+[data-theme="dark"] .hero-content p {
+  color: #fed7aa;
+}
+
+[data-theme="dark"] .search-bar-container input,
+[data-theme="dark"] .form-group input,
+[data-theme="dark"] .form-group select {
+  background: var(--surface-alt);
+  color: var(--text-main);
+  border-color: var(--border);
+}
+
+[data-theme="dark"] .search-bar-container input:focus,
+[data-theme="dark"] .form-group input:focus,
+[data-theme="dark"] .form-group select:focus {
+  border-color: var(--primary);
+}
+
+[data-theme="dark"] .queue-status-card {
+  background: var(--surface);
+  border-color: #7c2d12;
+}
+
+[data-theme="dark"] .queue-status-card.interactive:hover {
+  background: var(--surface-alt);
+}
+
+[data-theme="dark"] .q-click-hint,
+[data-theme="dark"] .cat-pill.active {
+  background: var(--primary);
+  color: #0b1120;
+  border-color: var(--primary);
+}
+
+[data-theme="dark"] .food-image-box {
+  background: linear-gradient(135deg, #1e293b 0%, #2b1d14 100%);
+}
+
+[data-theme="dark"] .food-category-tag {
+  background: rgba(17, 24, 39, 0.9);
+  color: var(--text-main);
+}
+
+[data-theme="dark"] .qty-btn {
+  background: var(--surface-alt);
+  color: var(--text-main);
+  border-color: var(--border);
+}
+
+[data-theme="dark"] .btn-preset {
+  color: var(--text-main);
+}
+
+[data-theme="dark"] .btn-preset:hover {
+  background: rgba(251, 146, 60, 0.2);
+  border-color: var(--primary);
+}
+
+[data-theme="dark"] .undo-banner {
+  background: rgba(245, 158, 11, 0.14);
+  color: #fde68a;
+  border-color: rgba(245, 158, 11, 0.4);
+}
+
+[data-theme="dark"] .priority-card {
+  background: #1a1625;
+  border-color: #854d0e;
+}
+
+[data-theme="dark"] .priority-selector {
+  background: rgba(250, 204, 21, 0.1);
+  border-color: rgba(250, 204, 21, 0.35);
+}
+
+[data-theme="dark"] .btn-icon-danger {
+  background: rgba(239, 68, 68, 0.2);
+  color: #fca5a5;
+}
+
+[data-theme="dark"] .status-pending { background: rgba(245, 158, 11, 0.2); color: #fcd34d; }
+[data-theme="dark"] .status-served { background: rgba(34, 197, 94, 0.2); color: #86efac; }
+[data-theme="dark"] .status-cancelled { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
+[data-theme="dark"] .status-undone { background: rgba(148, 163, 184, 0.2); color: #cbd5e1; }
+[data-theme="dark"] .status-priority { background: rgba(249, 115, 22, 0.25); color: #fdba74; }
+
+[data-theme="dark"] .bulk-warning-banner {
+  background: rgba(239, 68, 68, 0.16);
+  color: #fecaca;
+  border-color: rgba(248, 113, 113, 0.5);
+}
+
+[data-theme="dark"] .btn-primary,
+[data-theme="dark"] .nav-btn.active,
+[data-theme="dark"] .cart-badge {
+  color: #0b1120;
+}
 
 @keyframes slideInRight {
   from { transform: translateX(100%); opacity: 0; }

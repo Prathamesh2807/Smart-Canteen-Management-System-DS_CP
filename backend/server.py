@@ -559,6 +559,22 @@ class CanteenApiHandler(http.server.SimpleHTTPRequestHandler):
                     self.send_json_response({"success": False, "error": "No items in order"}, 400)
                     return
 
+                total_plates = sum(int(i.get("quantity", 1)) for i in items)
+                if any(int(i.get("quantity", 1)) <= 0 for i in items) or total_plates <= 0:
+                    self.send_json_response({"success": False, "error": "Item quantity must be at least 1"}, 400)
+                    return
+
+                if total_plates > 50:
+                    self.send_json_response(
+                        {
+                            "success": False,
+                            "code": "ADVANCE_ORDER_REQUIRED",
+                            "error": f"Order has {total_plates} plates (exceeds the 50-plate instant limit). You have to give an advance order for such requirements.",
+                        },
+                        400,
+                    )
+                    return
+
                 user_rows = run_query(
                     "SELECT role FROM users WHERE user_id = %s LIMIT 1",
                     f"SELECT role FROM users WHERE user_id = {user_id} LIMIT 1",

@@ -102,6 +102,15 @@ int main() {
                 getline(cin, itemName);
                 cout << "Enter Quantity: ";
                 cin >> qty;
+                if (qty <= 0) {
+                    cout << "\n>> [INVALID] Quantity must be at least 1.\n";
+                    break;
+                }
+                if (qty > 50) {
+                    cout << "\n>> [ADVANCE ORDER REQUIRED] Orders above 50 plates cannot be placed instantly.\n"
+                         << ">> You have to give an advance order for such requirements.\n";
+                    break;
+                }
                 cout << "Enter Total Price (Rs): ";
                 cin >> price;
 
@@ -130,6 +139,15 @@ int main() {
                 getline(cin, itemName);
                 cout << "Enter Quantity: ";
                 cin >> qty;
+                if (qty <= 0) {
+                    cout << "\n>> [INVALID] Quantity must be at least 1.\n";
+                    break;
+                }
+                if (qty > 50) {
+                    cout << "\n>> [ADVANCE ORDER REQUIRED] Orders above 50 plates cannot be placed instantly.\n"
+                         << ">> You have to give an advance order for such requirements.\n";
+                    break;
+                }
                 cout << "Enter Total Price (Rs): ";
                 cin >> price;
                 cout << "Enter Priority Level (1-5, where 5 is highest): ";

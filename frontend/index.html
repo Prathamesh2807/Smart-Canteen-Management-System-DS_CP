@@ -29,6 +29,12 @@
       </nav>
 
       <div class="nav-actions">
+        <!-- Night / Light Mode Toggle -->
+        <button id="theme-toggle-btn" class="theme-toggle-btn" onclick="toggleTheme()" title="Switch to Night Mode" aria-label="Toggle Night or Light Mode">
+          <span id="theme-icon">🌙</span>
+          <span id="theme-label">Night</span>
+        </button>
+
         <!-- Live Cart Toggle -->
         <button id="cart-toggle-btn" class="cart-btn" onclick="toggleCartModal()">
           <span class="cart-icon">🛒</span>
@@ -316,6 +322,10 @@
         <div class="cart-summary-row total-row">
           <span>Total Amount:</span>
           <span id="cart-total" class="highlight-price">₹0.00</span>
+        </div>
+
+        <div id="cart-bulk-warning" class="bulk-warning-banner hidden">
+          <strong>⚠️ Advance Order Required:</strong> Orders above <strong>50 plates</strong> (<span id="cart-bulk-count">0</span> plates in cart) cannot be placed as an instant order. You have to give an advance order for such requirements.
         </div>
 
         <button id="checkout-btn" class="btn btn-primary btn-block btn-lg" onclick="checkoutOrder()">

@@ -9,6 +9,7 @@ const API_BASE = window.location.protocol.startsWith('http')
   : 'http://localhost:8000/api';
 
 // Application State
+const MAX_INSTANT_PLATES = 50;
 const state = {
   user: JSON.parse(localStorage.getItem('canteen_user')) || null,
   menu: [],
@@ -18,6 +19,27 @@ const state = {
   undoStack: JSON.parse(localStorage.getItem('canteen_undo_stack')) || [], // LIFO Order Undo Stack
   cachedUserOrders: [] // Cached orders for 1s live countdown ticking
 };
+
+function applyTheme(theme) {
+  const isDark = theme === 'dark';
+  document.documentElement.setAttribute('data-theme', isDark ? 'dark' : 'light');
+  const iconEl = document.getElementById('theme-icon');
+  const labelEl = document.getElementById('theme-label');
+  const btnEl = document.getElementById('theme-toggle-btn');
+  if (iconEl) iconEl.textContent = isDark ? '☀️' : '🌙';
+  if (labelEl) labelEl.textContent = isDark ? 'Light' : 'Night';
+  if (btnEl) btnEl.title = isDark ? 'Switch to Light Mode' : 'Switch to Night Mode';
+}
+
+function toggleTheme() {
+  const current = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+  const next = current === 'dark' ? 'light' : 'dark';
+  localStorage.setItem('canteen_theme', next);
+  applyTheme(next);
+}
+
+// Apply saved theme immediately to avoid flash
+applyTheme(localStorage.getItem('canteen_theme') || 'light');
 
 // Food Category Emojis Mapping
 const categoryEmojis = {
@@ -33,6 +55,7 @@ const categoryEmojis = {
 
 // INITIALIZATION
 document.addEventListener('DOMContentLoaded', () => {
+  applyTheme(localStorage.getItem('canteen_theme') || 'light');
   renderAuthHeader();
   loadMenu();
   loadQueueStats();
@@ -363,6 +386,7 @@ function addToCart(foodId) {
   const item = state.menu.find(m => m.food_id === foodId);
   if (!item) return;
 
+  const prevCount = getCartPlateCount();
   const existing = state.cart.find(c => c.food_id === foodId);
   if (existing) {
     existing.quantity += 1;
@@ -378,13 +402,23 @@ function addToCart(foodId) {
   saveCart();
   updateCartUI();
   renderMenu();
-  showToast(`Added ${item.food_name} to cart!`, 'success');
+  const newCount = getCartPlateCount();
+  if (prevCount <= MAX_INSTANT_PLATES && newCount > MAX_INSTANT_PLATES) {
+    showToast(`Over ${MAX_INSTANT_PLATES} plates! You have to give an advance order for such requirements.`, 'warning');
+  } else {
+    showToast(`Added ${item.food_name} to cart!`, 'success');
+  }
+}
+
+function getCartPlateCount() {
+  return state.cart.reduce((sum, item) => sum + item.quantity, 0);
 }
 
 function updateCartQty(foodId, delta) {
   const idx = state.cart.findIndex(c => c.food_id === foodId);
   if (idx === -1) return;
 
+  const prevCount = getCartPlateCount();
   state.cart[idx].quantity += delta;
   if (state.cart[idx].quantity <= 0) {
     state.cart.splice(idx, 1);
@@ -394,6 +428,10 @@ function updateCartQty(foodId, delta) {
   updateCartUI();
   renderCart();
   renderMenu();
+  const newCount = getCartPlateCount();
+  if (prevCount <= MAX_INSTANT_PLATES && newCount > MAX_INSTANT_PLATES) {
+    showToast(`Over ${MAX_INSTANT_PLATES} plates! You have to give an advance order for such requirements.`, 'warning');
+  }
 }
 
 function saveCart() {
@@ -421,7 +459,11 @@ function renderCart() {
     if (studentBox) studentBox.classList.remove('hidden');
   }
 
+  const bulkWarning = document.getElementById('cart-bulk-warning');
+  const bulkCountEl = document.getElementById('cart-bulk-count');
+
   if (state.cart.length === 0) {
+    if (bulkWarning) bulkWarning.classList.add('hidden');
     list.innerHTML = `
       <div style="text-align: center; padding: 40px; color: var(--text-muted);">
         <p style="font-size: 36px; margin-bottom: 8px;">🛒</p>
@@ -431,6 +473,16 @@ function renderCart() {
     subtotalEl.textContent = '₹0.00';
     totalEl.textContent = '₹0.00';
     return;
+  }
+
+  const totalPlates = getCartPlateCount();
+  if (bulkWarning) {
+    if (totalPlates > MAX_INSTANT_PLATES) {
+      if (bulkCountEl) bulkCountEl.textContent = totalPlates;
+      bulkWarning.classList.remove('hidden');
+    } else {
+      bulkWarning.classList.add('hidden');
+    }
   }
 
   const subtotal = state.cart.reduce((sum, i) => sum + (i.price * i.quantity), 0);
@@ -462,6 +514,12 @@ async function checkoutOrder() {
   if (!state.user) {
     showToast('Please login to place an order', 'warning');
     openLoginModal();
+    return;
+  }
+
+  const totalPlates = getCartPlateCount();
+  if (totalPlates > MAX_INSTANT_PLATES) {
+    showToast(`Order has ${totalPlates} plates (limit ${MAX_INSTANT_PLATES}). You have to give an advance order for such requirements.`, 'warning');
     return;
   }
 
