@@ -99,11 +99,13 @@ bool Database::loadMenu(MenuLinkedList& menu) {
     return true;
 }
 
-bool Database::saveMenuItem(int id, const string& name, const string& category, double price) {
+bool Database::saveMenuItem(int id, const string& name, const string& category, double price, int prepTimeMins) {
     stringstream ss;
-    ss << "INSERT INTO menu (food_id, food_name, category, price) VALUES ("
-       << id << ", '" << name << "', '" << category << "', " << price << ") "
-       << "ON DUPLICATE KEY UPDATE food_name='" << name << "', category='" << category << "', price=" << price << ";";
+    string prepVal = (prepTimeMins > 0) ? to_string(prepTimeMins) : "NULL";
+    ss << "INSERT INTO menu (food_id, food_name, category, price, prep_time_mins) VALUES ("
+       << id << ", '" << name << "', '" << category << "', " << price << ", " << prepVal << ") "
+       << "ON DUPLICATE KEY UPDATE food_name='" << name << "', category='" << category << "', price=" << price
+       << ", prep_time_mins=" << prepVal << ";";
     
     string out;
     return executeCommand(ss.str(), out);
@@ -118,10 +120,11 @@ bool Database::deleteMenuItem(int id) {
     return executeCommand(ss.str(), out);
 }
 
-bool Database::updateMenuItem(int id, const string& name, const string& category, double price) {
+bool Database::updateMenuItem(int id, const string& name, const string& category, double price, int prepTimeMins) {
     stringstream ss;
-    ss << "UPDATE menu SET food_name = '" << name << "', category = '" << category << "', price = " << price 
-       << " WHERE food_id = " << id << ";";
+    string prepVal = (prepTimeMins > 0) ? to_string(prepTimeMins) : "NULL";
+    ss << "UPDATE menu SET food_name = '" << name << "', category = '" << category << "', price = " << price
+       << ", prep_time_mins = " << prepVal << " WHERE food_id = " << id << ";";
     string out;
     return executeCommand(ss.str(), out);
 }

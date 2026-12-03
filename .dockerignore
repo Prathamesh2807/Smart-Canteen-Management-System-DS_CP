@@ -1,0 +1,10 @@
+.git
+.env
+.env.*
+backend/*.exe
+backend/**/*.o
+backend/__pycache__
+**/__pycache__
+*.pyc
+.venv
+venv

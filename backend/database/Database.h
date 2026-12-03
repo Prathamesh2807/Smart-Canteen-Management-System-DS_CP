@@ -30,9 +30,9 @@ public:
 
     // Menu Table Synchronization
     bool loadMenu(MenuLinkedList& menu);
-    bool saveMenuItem(int id, const std::string& name, const std::string& category, double price);
+    bool saveMenuItem(int id, const std::string& name, const std::string& category, double price, int prepTimeMins = 0);
     bool deleteMenuItem(int id);
-    bool updateMenuItem(int id, const std::string& name, const std::string& category, double price);
+    bool updateMenuItem(int id, const std::string& name, const std::string& category, double price, int prepTimeMins = 0);
 
     // Orders Synchronization
     bool loadOrders(OrderQueue& standardOrders, PriorityOrderQueue& priorityOrders);

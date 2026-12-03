@@ -92,6 +92,9 @@ function showSection(sectionId, updateHistory = true) {
 
   if (sectionId === 'menu-section') {
     document.getElementById('nav-menu-btn').classList.add('active');
+  } else if (sectionId === 'navigation-section') {
+    document.getElementById('nav-campus-btn').classList.add('active');
+    fetchCampusRoute();
   } else if (sectionId === 'orders-section') {
     document.getElementById('nav-orders-btn').classList.add('active');
     loadUserOrders();
@@ -349,6 +352,10 @@ function renderMenu() {
       ? `<span class="food-cart-freq-badge">🛒 ${cartQty} in cart</span>`
       : '';
 
+    const prepText = item.prep_time_mins
+      ? `⏱️ Est. Prep: ~${item.prep_time_mins} mins (Provisional)`
+      : `⏱️ Prep: Not Configured`;
+
     return `
       <div class="food-card ${cartQty > 0 ? 'in-cart' : ''}">
         <div class="food-card-header">
@@ -358,7 +365,7 @@ function renderMenu() {
         </div>
         <div class="food-card-body">
           <h4 class="food-title">${item.food_name}</h4>
-          <p class="field-hint">Item #${item.food_id}</p>
+          <p class="field-hint">Item #${item.food_id} • ${prepText}</p>
           <div class="food-card-footer">
             <span class="food-price">₹${item.price.toFixed(2)}</span>
             ${actionButtonHtml}
@@ -461,9 +468,11 @@ function renderCart() {
 
   const bulkWarning = document.getElementById('cart-bulk-warning');
   const bulkCountEl = document.getElementById('cart-bulk-count');
+  const prepEl = document.getElementById('cart-prep-estimate');
 
   if (state.cart.length === 0) {
     if (bulkWarning) bulkWarning.classList.add('hidden');
+    if (prepEl) prepEl.textContent = '—';
     list.innerHTML = `
       <div style="text-align: center; padding: 40px; color: var(--text-muted);">
         <p style="font-size: 36px; margin-bottom: 8px;">🛒</p>
@@ -474,6 +483,8 @@ function renderCart() {
     totalEl.textContent = '₹0.00';
     return;
   }
+
+  updateCartPrepEstimate();
 
   const totalPlates = getCartPlateCount();
   if (bulkWarning) {
@@ -641,6 +652,7 @@ async function loadUserOrders() {
     if (data.success) {
       state.cachedUserOrders = data.orders || [];
       renderStudentOrders(state.cachedUserOrders);
+      updateOrdersDepartureCard();
     }
   } catch (err) {
     console.error('Error fetching orders:', err);
@@ -765,6 +777,9 @@ async function loadAdminData() {
 
     // 4. Menu Table
     renderAdminMenuTable();
+
+    // 5. Walking Times & Buffer Config
+    loadWalkTimesConfig();
   } catch (err) {
     console.error('Error loading admin data', err);
   }
@@ -810,12 +825,20 @@ function renderAdminAllOrders(orders) {
     const payMethod = o.payment_method || 'Cash';
     const payBadgeClass = payStatus.toLowerCase() === 'paid' ? 'status-served' : 'status-pending';
 
-    let actionBtn = '-';
+    let actionBtns = [];
     if (payStatus !== 'Paid' && o.status !== 'cancelled') {
-      actionBtn = `<button class="btn btn-sm btn-primary" onclick="markOrderPaid(${o.order_id})" title="Confirm Payment">Mark Paid</button>`;
-    } else if (o.status === 'cancelled') {
-      actionBtn = `<button class="btn btn-sm btn-secondary" onclick="restoreAdminOrder(${o.order_id})">Restore</button>`;
+      actionBtns.push(`<button class="btn btn-sm btn-primary" onclick="markOrderPaid(${o.order_id})" title="Confirm Payment">Mark Paid</button>`);
     }
+    if (o.status === 'pending') {
+      actionBtns.push(`<button class="btn btn-sm btn-secondary" onclick="updateAdminOrderStatus(${o.order_id}, 'preparing')">Preparing</button>`);
+    } else if (o.status === 'preparing') {
+      actionBtns.push(`<button class="btn btn-sm btn-secondary" onclick="updateAdminOrderStatus(${o.order_id}, 'ready')">Ready</button>`);
+    } else if (o.status === 'ready') {
+      actionBtns.push(`<button class="btn btn-sm btn-secondary" onclick="updateAdminOrderStatus(${o.order_id}, 'completed')">Complete</button>`);
+    } else if (o.status === 'cancelled') {
+      actionBtns.push(`<button class="btn btn-sm btn-secondary" onclick="restoreAdminOrder(${o.order_id})">Restore</button>`);
+    }
+    const actionBtn = actionBtns.length > 0 ? actionBtns.join(' ') : '-';
 
     return `
       <tr>
@@ -887,19 +910,23 @@ function renderPopularity(popData) {
 
 function renderAdminMenuTable() {
   const tbody = document.getElementById('admin-menu-tbody');
-  tbody.innerHTML = state.menu.map(m => `
+  tbody.innerHTML = state.menu.map(m => {
+    const prepLabel = m.prep_time_mins ? `~${m.prep_time_mins} mins` : '<span class="field-hint">Not Configured</span>';
+    return `
     <tr>
       <td><strong>#${m.food_id}</strong></td>
       <td>${m.food_name}</td>
       <td>${m.category}</td>
       <td>₹${m.price.toFixed(2)}</td>
+      <td>${prepLabel}</td>
       <td>${m.available ? '✅ Available' : '❌ Out of Stock'}</td>
       <td>
         <button class="btn btn-sm btn-secondary" onclick="openEditMenuModal(${m.food_id})">Edit</button>
         <button class="btn btn-sm btn-danger" onclick="deleteMenuItem(${m.food_id})">Delete</button>
       </td>
     </tr>
-  `).join('');
+  `;
+  }).join('');
 }
 
 async function processNextOrder(queueType) {
@@ -947,6 +974,7 @@ function openAddMenuModal() {
   document.getElementById('menu-form-name').value = '';
   document.getElementById('menu-form-category').value = 'Snacks';
   document.getElementById('menu-form-price').value = '';
+  document.getElementById('menu-form-prep-time').value = '';
   document.getElementById('menu-form-available').checked = true;
   document.getElementById('menu-modal').classList.remove('hidden');
 }
@@ -960,6 +988,7 @@ function openEditMenuModal(foodId) {
   document.getElementById('menu-form-name').value = item.food_name;
   document.getElementById('menu-form-category').value = item.category;
   document.getElementById('menu-form-price').value = item.price;
+  document.getElementById('menu-form-prep-time').value = item.prep_time_mins ? item.prep_time_mins : '';
   document.getElementById('menu-form-available').checked = item.available;
   document.getElementById('menu-modal').classList.remove('hidden');
 }
@@ -974,10 +1003,14 @@ async function handleMenuFormSubmit(e) {
   const name = document.getElementById('menu-form-name').value;
   const category = document.getElementById('menu-form-category').value;
   const price = parseFloat(document.getElementById('menu-form-price').value);
+  const rawPrep = document.getElementById('menu-form-prep-time').value.trim();
+  const prep_time_mins = rawPrep ? parseInt(rawPrep, 10) : null;
   const available = document.getElementById('menu-form-available').checked;
 
   const endpoint = fid ? `${API_BASE}/menu/update` : `${API_BASE}/menu/add`;
-  const payload = fid ? { food_id: fid, name, category, price, available } : { name, category, price, available };
+  const payload = fid
+    ? { food_id: fid, name, category, price, available, prep_time_mins }
+    : { name, category, price, available, prep_time_mins };
 
   try {
     const res = await fetch(endpoint, {
@@ -1196,5 +1229,302 @@ function closeUpiQrModal() {
   if (upiPollInterval) {
     clearInterval(upiPollInterval);
     upiPollInterval = null;
+  }
+}
+
+// =========================================================================
+// CAMPUS NAVIGATION (C++ GRAPH & DIJKSTRA), PREP TIME & SMART DEPARTURE
+// =========================================================================
+let selectedCampusStart = localStorage.getItem('canteen_start_node') || 'B1';
+
+function onStartLocationChange(nodeId) {
+  selectedCampusStart = nodeId;
+  localStorage.setItem('canteen_start_node', nodeId);
+  const s1 = document.getElementById('campus-start-select');
+  const s2 = document.getElementById('orders-start-node');
+  if (s1 && s1.value !== nodeId) s1.value = nodeId;
+  if (s2 && s2.value !== nodeId) s2.value = nodeId;
+
+  if (document.getElementById('navigation-section').classList.contains('active')) {
+    fetchCampusRoute();
+  }
+  if (document.getElementById('orders-section').classList.contains('active')) {
+    updateOrdersDepartureCard();
+  }
+}
+
+function selectCampusStart(nodeId) {
+  onStartLocationChange(nodeId);
+}
+
+function highlightCampusRouteOnSvg(path, startNode) {
+  document.querySelectorAll('.campus-edge').forEach(el => el.classList.remove('active-edge'));
+  document.querySelectorAll('.campus-node').forEach(el => {
+    el.classList.remove('active-start', 'active-path');
+  });
+
+  if (startNode) {
+    const startEl = document.getElementById(`node-${startNode}`);
+    if (startEl) startEl.classList.add('active-start');
+  }
+
+  if (!Array.isArray(path) || path.length === 0) return;
+
+  path.forEach((nodeId, idx) => {
+    const nEl = document.getElementById(`node-${nodeId}`);
+    if (nEl && idx > 0) nEl.classList.add('active-path');
+
+    if (idx < path.length - 1) {
+      const a = path[idx];
+      const b = path[idx + 1];
+      const e1 = document.getElementById(`edge-${a}-${b}`);
+      const e2 = document.getElementById(`edge-${b}-${a}`);
+      if (e1) e1.classList.add('active-edge');
+      if (e2) e2.classList.add('active-edge');
+    }
+  });
+}
+
+async function fetchCampusRoute() {
+  const selectEl = document.getElementById('campus-start-select');
+  const startNode = selectEl ? selectEl.value : selectedCampusStart;
+  selectedCampusStart = startNode;
+
+  const detailsEl = document.getElementById('campus-route-details');
+  if (!detailsEl) return;
+
+  try {
+    // Call C++ Dijkstra via thin Python bridge; also pass active order or cart for Smart Departure
+    const activeOrder = (state.cachedUserOrders || []).find(o => ['pending', 'preparing', 'ready'].includes(o.status));
+    const items = activeOrder ? (activeOrder.items || []) : state.cart;
+    const orderStatus = activeOrder ? activeOrder.status : 'pending';
+    const elapsedMins = activeOrder ? (activeOrder.elapsed_status_mins || 0) : 0;
+
+    let routeData;
+    let estimateData = null;
+
+    if (items && items.length > 0) {
+      const estRes = await fetch(`${API_BASE}/orders/estimate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          start: startNode,
+          items,
+          order_status: orderStatus,
+          elapsed_mins: elapsedMins
+        })
+      });
+      estimateData = await estRes.json();
+      routeData = estimateData.route;
+    } else {
+      const res = await fetch(`${API_BASE}/navigation/route?start=${encodeURIComponent(startNode)}`);
+      routeData = await res.json();
+    }
+
+    if (!routeData || !routeData.success) {
+      highlightCampusRouteOnSvg([], startNode);
+      detailsEl.innerHTML = `<p style="color:#b91c1c; font-weight:600;">${(routeData && routeData.message) || 'Could not compute route.'}</p>`;
+      return;
+    }
+
+    highlightCampusRouteOnSvg(routeData.path, routeData.start);
+
+    const chipsHtml = routeData.path
+      .map((n, idx) => `<span class="route-chip">${n}</span>${idx < routeData.path.length - 1 ? '<span>→</span>' : ''}`)
+      .join('');
+
+    let depHtml = '';
+    if (estimateData && estimateData.departure) {
+      const dep = estimateData.departure;
+      const prep = estimateData.prep;
+      const depClass = dep.statusCode === 'READY_NOW' || dep.statusCode === 'LEAVE_NOW' || dep.statusCode === 'AT_CANTEEN'
+        ? 'dep-ready'
+        : (dep.available ? 'dep-wait' : 'dep-disabled');
+
+      const prepLine = prep.configuredCount > 0
+        ? `<div style="margin-bottom:6px;"><strong>Est. Prep:</strong> ~${prep.remainingPrepMins} min(s) <span class="field-hint">(${prep.explanation})</span></div>`
+        : `<div style="margin-bottom:6px;"><strong>Est. Prep:</strong> Not Configured</div>`;
+
+      depHtml = `
+        <div class="departure-box ${depClass}">
+          ${prepLine}
+          <div><strong>Smart Departure:</strong> ${dep.recommendation}</div>
+        </div>
+      `;
+    } else {
+      depHtml = `<div class="departure-box dep-disabled">Add items to cart or place an order to see preparation &amp; departure recommendations.</div>`;
+    }
+
+    detailsEl.innerHTML = `
+      <div><strong>Start:</strong> ${routeData.start} &nbsp;|&nbsp; <strong>Destination:</strong> ${routeData.destination}</div>
+      <div class="route-path-chips">${chipsHtml}</div>
+      <div class="route-weight-box">${routeData.weightLabel}</div>
+      ${depHtml}
+    `;
+  } catch (err) {
+    detailsEl.innerHTML = `<p style="color:#b91c1c;">Failed to fetch C++ route calculation.</p>`;
+  }
+}
+
+async function updateCartPrepEstimate() {
+  const prepEl = document.getElementById('cart-prep-estimate');
+  if (!prepEl || state.cart.length === 0) return;
+
+  try {
+    const res = await fetch(`${API_BASE}/orders/estimate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        start: selectedCampusStart,
+        items: state.cart,
+        order_status: 'pending',
+        elapsed_mins: 0
+      })
+    });
+    const data = await res.json();
+    if (data.success && data.prep) {
+      const p = data.prep;
+      if (p.configuredCount === 0) {
+        prepEl.textContent = 'Not Configured';
+      } else if (p.hasUnconfiguredItems) {
+        prepEl.textContent = `~${p.estimatedPrepMins} mins (${p.unconfiguredCount} item Not Configured)`;
+      } else {
+        prepEl.textContent = `~${p.estimatedPrepMins} mins (Provisional Est.)`;
+      }
+      prepEl.title = p.explanation || '';
+    }
+  } catch (e) {
+    prepEl.textContent = 'Unavailable';
+  }
+}
+
+async function updateOrdersDepartureCard() {
+  const container = document.getElementById('orders-departure-summary');
+  const startSel = document.getElementById('orders-start-node');
+  if (startSel) startSel.value = selectedCampusStart;
+  if (!container) return;
+
+  const activeOrder = (state.cachedUserOrders || []).find(o => ['pending', 'preparing', 'ready'].includes(o.status));
+  if (!activeOrder) {
+    container.innerHTML = `<p class="field-hint">No active (pending / preparing / ready) orders right now. Place an order to view its C++ prep &amp; departure recommendation.</p>`;
+    return;
+  }
+
+  try {
+    const res = await fetch(`${API_BASE}/orders/estimate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        start: selectedCampusStart,
+        items: activeOrder.items || [],
+        order_status: activeOrder.status,
+        elapsed_mins: activeOrder.elapsed_status_mins || 0
+      })
+    });
+    const data = await res.json();
+    if (!data.success) return;
+
+    const r = data.route;
+    const p = data.prep;
+    const w = data.walk;
+    const d = data.departure;
+    const depClass = d.statusCode === 'READY_NOW' || d.statusCode === 'LEAVE_NOW' || d.statusCode === 'AT_CANTEEN'
+      ? 'dep-ready'
+      : (d.available ? 'dep-wait' : 'dep-disabled');
+
+    const walkTimeText = r.alreadyAtDestination
+      ? '0 min (Already at Canteen)'
+      : (w && w.allConfigured ? `~${w.totalWalkMins} min walk` : 'Not configured yet (Admin can set walking times)');
+
+    container.innerHTML = `
+      <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px; margin-bottom:10px;">
+        <div><strong>Active Order #${activeOrder.order_id}</strong> (<span class="status-badge status-${activeOrder.status}">${activeOrder.status}</span>)</div>
+        <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+          <span><strong>Route:</strong> ${r.path.join(' → ')} &nbsp;•&nbsp; <strong>Walk Time:</strong> ${walkTimeText}</span>
+          <button class="btn btn-sm btn-secondary" onclick="showSection('navigation-section')">🗺️ View on Map</button>
+        </div>
+      </div>
+      <div class="departure-box ${depClass}">
+        <div style="margin-bottom:4px;"><strong>Est. Prep Time:</strong> ${p.configuredCount > 0 ? `~${p.remainingPrepMins} min(s) remaining (${p.explanation})` : 'Not Configured'}</div>
+        <div><strong>Smart Departure:</strong> ${d.recommendation}</div>
+      </div>
+    `;
+  } catch (e) {
+    container.innerHTML = `<p class="field-hint">Unable to compute C++ departure estimate right now.</p>`;
+  }
+}
+
+async function updateAdminOrderStatus(orderId, status) {
+  if (!state.user || state.user.role !== 'admin') return;
+  try {
+    const res = await fetch(`${API_BASE}/orders/update-status`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ order_id: orderId, status, admin_id: state.user.user_id })
+    });
+    const data = await res.json();
+    if (data.success) {
+      showToast(`Order #${orderId} marked as ${status}`, 'success');
+      loadAdminData();
+      loadQueueStats();
+    } else {
+      showToast(data.error || 'Failed to update status', 'error');
+    }
+  } catch (e) {
+    showToast('Network error updating status', 'error');
+  }
+}
+
+async function loadWalkTimesConfig() {
+  const grid = document.getElementById('admin-walk-times-grid');
+  const bufInput = document.getElementById('admin-safety-buffer');
+  if (!grid) return;
+
+  try {
+    const res = await fetch(`${API_BASE}/navigation/config`);
+    const data = await res.json();
+    if (!data.success) return;
+
+    if (bufInput) bufInput.value = data.safety_buffer_mins;
+    grid.innerHTML = data.edges.map(e => `
+      <div class="walk-edge-item">
+        <div>
+          <strong>${e.edge_key}</strong>
+          <div class="field-hint" style="margin:0;">Graph weight: ${e.graph_weight}</div>
+        </div>
+        <input type="number" class="walk-edge-input" data-edge="${e.edge_key}" min="1" max="60" step="1"
+               value="${e.walk_time_mins !== null ? e.walk_time_mins : ''}" placeholder="mins">
+      </div>
+    `).join('');
+  } catch (e) {
+    grid.innerHTML = `<p class="field-hint">Could not load walking-time config.</p>`;
+  }
+}
+
+async function saveWalkTimesConfig() {
+  if (!state.user || state.user.role !== 'admin') {
+    showToast('Admin access required', 'warning');
+    return;
+  }
+  const bufVal = parseInt(document.getElementById('admin-safety-buffer').value || '2', 10);
+  const edges = Array.from(document.querySelectorAll('.walk-edge-input')).map(inp => ({
+    edge_key: inp.dataset.edge,
+    walk_time_mins: inp.value.trim() ? parseInt(inp.value.trim(), 10) : null
+  }));
+
+  try {
+    const res = await fetch(`${API_BASE}/navigation/walk-times`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ admin_id: state.user.user_id, safety_buffer_mins: bufVal, edges })
+    });
+    const data = await res.json();
+    if (data.success) {
+      showToast('Walking times and safety buffer saved!', 'success');
+    } else {
+      showToast(data.error || 'Failed to save walking times', 'error');
+    }
+  } catch (e) {
+    showToast('Network error saving walking times', 'error');
   }
 }

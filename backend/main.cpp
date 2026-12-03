@@ -8,6 +8,7 @@
 #include "data_structures/PriorityOrderQueue.h"
 #include "data_structures/FoodHashTable.h"
 #include "data_structures/OrderUndoStack.h"
+#include "data_structures/CampusGraph.h"
 #include "database/Database.h"
 
 using namespace std;
@@ -29,6 +30,7 @@ int main() {
     PriorityOrderQueue priorityQueue;
     FoodHashTable popularityTable;
     OrderUndoStack undoStack;
+    CampusGraph campusGraph;
 
     cout << "\n===============================================================\n";
     cout << "        SMART CANTEEN MANAGEMENT SYSTEM (DS & MySQL)          \n";
@@ -63,9 +65,10 @@ int main() {
         cout << " 8. Undo Last Order Action (LIFO Stack Rollback)\n";
         cout << " 9. View Food Popularity Analytics (Hash Table with Chaining)\n";
         cout << " 10. Add New Item to Menu (Linked List + MySQL)\n";
-        cout << " 11. Exit System\n";
+        cout << " 11. Campus Navigation to Canteen (Graph + Dijkstra)\n";
+        cout << " 12. Exit System\n";
         cout << "---------------------------------------------------------------\n";
-        cout << "Enter your choice (1-11): ";
+        cout << "Enter your choice (1-12): ";
 
         if (!(cin >> choice)) {
             cout << "Invalid input. Please enter a valid number.\n";
@@ -73,7 +76,7 @@ int main() {
             continue;
         }
 
-        if (choice == 11) {
+        if (choice == 12) {
             cout << "\nThank you for using Smart Canteen Management System!\n";
             break;
         }
@@ -245,8 +248,18 @@ int main() {
                 cout << "\n>> [SUCCESS] Item '" << foodName << "' added to Linked List and MySQL Database!\n";
                 break;
             }
+            case 11: {
+                clearInput();
+                campusGraph.displayLocations();
+                string startLoc;
+                cout << "Enter Starting Node ID (e.g. B1, SA, B3, B4, BC, KC, B2): ";
+                getline(cin, startLoc);
+                RouteResult route = campusGraph.findShortestRouteToCanteen(startLoc);
+                campusGraph.displayRoute(route);
+                break;
+            }
             default:
-                cout << "Invalid choice! Please select between 1 and 11.\n";
+                cout << "Invalid choice! Please select between 1 and 12.\n";
         }
     }
 

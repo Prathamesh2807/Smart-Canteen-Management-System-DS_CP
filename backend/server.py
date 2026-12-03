@@ -14,8 +14,10 @@ import subprocess
 import urllib.parse
 
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
 FRONTEND_DIR = os.path.join(ROOT_DIR, "frontend")
 ENV_FILE = os.path.join(ROOT_DIR, ".env")
+NAV_BIN = os.path.join(BACKEND_DIR, "nav_cli.exe" if os.name == "nt" else "nav_cli")
 
 
 def load_dotenv(path):
@@ -149,8 +151,11 @@ def ensure_pg_schema():
         food_name VARCHAR(150) NOT NULL,
         category VARCHAR(80) NOT NULL DEFAULT 'General',
         price NUMERIC(10, 2) NOT NULL,
-        available INTEGER NOT NULL DEFAULT 1
+        available INTEGER NOT NULL DEFAULT 1,
+        prep_time_mins INTEGER NULL
     );
+
+    ALTER TABLE menu ADD COLUMN IF NOT EXISTS prep_time_mins INTEGER NULL;
 
     CREATE TABLE IF NOT EXISTS orders (
         order_id SERIAL PRIMARY KEY,
@@ -161,8 +166,11 @@ def ensure_pg_schema():
         payment_method VARCHAR(50) NOT NULL DEFAULT 'Cash',
         payment_status VARCHAR(50) NOT NULL DEFAULT 'Pending',
         total_price NUMERIC(10, 2) NOT NULL DEFAULT 0.00,
-        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        status_updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
+
+    ALTER TABLE orders ADD COLUMN IF NOT EXISTS status_updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP;
 
     CREATE TABLE IF NOT EXISTS order_items (
         item_id SERIAL PRIMARY KEY,
@@ -175,6 +183,19 @@ def ensure_pg_schema():
     CREATE TABLE IF NOT EXISTS food_popularity (
         food_name VARCHAR(150) PRIMARY KEY,
         order_count INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE IF NOT EXISTS campus_walk_times (
+        edge_key VARCHAR(30) PRIMARY KEY,
+        from_node VARCHAR(20) NOT NULL,
+        to_node VARCHAR(20) NOT NULL,
+        graph_weight INTEGER NOT NULL,
+        walk_time_mins INTEGER NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS canteen_settings (
+        setting_key VARCHAR(60) PRIMARY KEY,
+        setting_value VARCHAR(100) NOT NULL
     );
     """
 
@@ -258,8 +279,111 @@ def ensure_pg_schema():
                     )
                     cur.execute("SELECT setval(pg_get_serial_sequence('orders', 'order_id'), COALESCE((SELECT MAX(order_id) FROM orders), 1))")
                     cur.execute("SELECT setval(pg_get_serial_sequence('order_items', 'item_id'), COALESCE((SELECT MAX(item_id) FROM order_items), 1))")
+
+                # Seed 10 confirmed campus edges (walk_time_mins starts NULL until configured by Admin)
+                cur.execute(
+                    """
+                    INSERT INTO campus_walk_times (edge_key, from_node, to_node, graph_weight, walk_time_mins) VALUES
+                        ('B1-SA', 'B1', 'SA', 2, NULL),
+                        ('SA-B3', 'SA', 'B3', 3, NULL),
+                        ('B1-BC', 'B1', 'BC', 3, NULL),
+                        ('BC-B3', 'BC', 'B3', 4, NULL),
+                        ('B3-B4', 'B3', 'B4', 1, NULL),
+                        ('B4-CANTEEN', 'B4', 'CANTEEN', 3, NULL),
+                        ('BC-KC', 'BC', 'KC', 3, NULL),
+                        ('KC-CANTEEN', 'KC', 'CANTEEN', 6, NULL),
+                        ('KC-B2', 'KC', 'B2', 1, NULL),
+                        ('B2-CANTEEN', 'B2', 'CANTEEN', 5, NULL)
+                    ON CONFLICT (edge_key) DO NOTHING
+                    """
+                )
+
+                cur.execute(
+                    """
+                    INSERT INTO canteen_settings (setting_key, setting_value) VALUES
+                        ('safety_buffer_mins', '2')
+                    ON CONFLICT (setting_key) DO NOTHING
+                    """
+                )
+
+                # One-time backfill of initial provisional prep times for the 12 existing menu items
+                cur.execute("SELECT setting_value FROM canteen_settings WHERE setting_key = 'provisional_prep_seeded'")
+                if cur.fetchone() is None:
+                    provisional_times = [
+                        ("Vada Pav", 3),
+                        ("Samosa Plate", 3),
+                        ("Misal Pav", 6),
+                        ("Poha", 4),
+                        ("Masala Dosa", 8),
+                        ("Idli Sambar", 4),
+                        ("Veg Cheese Sandwich", 6),
+                        ("Schezwan Fried Rice", 10),
+                        ("Veg Mini Thali", 9),
+                        ("Paneer Tikka Roll", 8),
+                        ("Cold Coffee", 3),
+                        ("Masala Chai", 3),
+                    ]
+                    for fname, pmins in provisional_times:
+                        cur.execute(
+                            "UPDATE menu SET prep_time_mins = %s WHERE food_name = %s AND prep_time_mins IS NULL",
+                            (pmins, fname),
+                        )
+                    cur.execute(
+                        "INSERT INTO canteen_settings (setting_key, setting_value) VALUES ('provisional_prep_seeded', '1') ON CONFLICT (setting_key) DO NOTHING"
+                    )
     finally:
         conn.close()
+
+
+def ensure_cpp_nav_binary():
+    """Compile nav_cli from C++ sources if not present."""
+    if os.path.isfile(NAV_BIN):
+        return NAV_BIN
+    src_cli = os.path.join(BACKEND_DIR, "nav_cli.cpp")
+    src_graph = os.path.join(BACKEND_DIR, "data_structures", "CampusGraph.cpp")
+    src_prep = os.path.join(BACKEND_DIR, "data_structures", "OrderPrepCalculator.cpp")
+    res = subprocess.run(
+        ["g++", "-std=c++11", src_cli, src_graph, src_prep, "-o", NAV_BIN],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res.returncode != 0 or not os.path.isfile(NAV_BIN):
+        raise RuntimeError(f"Failed to compile C++ navigation binary: {res.stderr}")
+    return NAV_BIN
+
+
+def run_cpp_nav(args):
+    """Thin bridge: execute C++ nav_cli and return parsed JSON."""
+    nav_bin = ensure_cpp_nav_binary()
+    res = subprocess.run([nav_bin] + args, capture_output=True, text=True, check=False)
+    output = res.stdout.strip()
+    if not output:
+        raise RuntimeError(res.stderr.strip() or "Empty response from C++ navigation binary")
+    return json.loads(output)
+
+
+def get_walk_spec_and_buffer():
+    """Read configured edge walking times and safety buffer from DB without modifying graph weights."""
+    rows = run_query("SELECT edge_key, walk_time_mins FROM campus_walk_times")
+    pairs = []
+    for r in rows:
+        wt = r.get("walk_time_mins")
+        if wt not in (None, "", "NULL"):
+            try:
+                wt_int = int(wt)
+                if wt_int > 0:
+                    pairs.append(f"{r['edge_key']}={wt_int}")
+            except Exception:
+                pass
+    buf_rows = run_query("SELECT setting_value FROM canteen_settings WHERE setting_key = 'safety_buffer_mins' LIMIT 1")
+    safety_buffer = 2
+    if buf_rows:
+        try:
+            safety_buffer = max(0, int(buf_rows[0]["setting_value"]))
+        except Exception:
+            safety_buffer = 2
+    return ",".join(pairs), safety_buffer
 
 
 class ReusableThreadingTCPServer(socketserver.ThreadingTCPServer):
@@ -394,13 +518,40 @@ class CanteenApiHandler(http.server.SimpleHTTPRequestHandler):
 
                 elif path == "/api/menu":
                     rows = run_query(
-                        "SELECT food_id, food_name, category, price, available FROM menu ORDER BY food_id ASC"
+                        "SELECT food_id, food_name, category, price, available, prep_time_mins FROM menu ORDER BY food_id ASC"
                     )
                     for r in rows:
                         r["food_id"] = int(r["food_id"])
                         r["price"] = float(r["price"])
                         r["available"] = int(r.get("available", 1)) == 1
+                        pt = r.get("prep_time_mins")
+                        if pt in (None, "", "NULL"):
+                            r["prep_time_mins"] = None
+                        else:
+                            pt_int = int(pt)
+                            r["prep_time_mins"] = pt_int if pt_int > 0 else None
                     self.send_json_response({"success": True, "menu": rows})
+
+                elif path == "/api/navigation/route":
+                    query_params = urllib.parse.parse_qs(parsed.query)
+                    start_node = query_params.get("start", [""])[0].strip()
+                    if not start_node:
+                        self.send_json_response({"success": False, "message": "Starting node is required"}, 400)
+                        return
+                    cpp_result = run_cpp_nav([start_node])
+                    status_code = 200 if cpp_result.get("success") else 400
+                    self.send_json_response(cpp_result, status_code)
+
+                elif path == "/api/navigation/config":
+                    edges = run_query(
+                        "SELECT edge_key, from_node, to_node, graph_weight, walk_time_mins FROM campus_walk_times ORDER BY edge_key ASC"
+                    )
+                    for e in edges:
+                        e["graph_weight"] = int(e["graph_weight"])
+                        wt = e.get("walk_time_mins")
+                        e["walk_time_mins"] = int(wt) if wt not in (None, "", "NULL") and int(wt) > 0 else None
+                    _, safety_buffer = get_walk_spec_and_buffer()
+                    self.send_json_response({"success": True, "edges": edges, "safety_buffer_mins": safety_buffer})
 
                 elif path == "/api/orders":
                     query_params = urllib.parse.parse_qs(parsed.query)
@@ -411,7 +562,8 @@ class CanteenApiHandler(http.server.SimpleHTTPRequestHandler):
                         orders = run_query(
                             """
                             SELECT o.order_id, o.user_id, u.name AS student_name, o.order_type, o.priority, o.status,
-                                   o.payment_method, o.payment_status, o.total_price, o.created_at
+                                   o.payment_method, o.payment_status, o.total_price, o.created_at,
+                                   FLOOR(EXTRACT(EPOCH FROM (NOW() - COALESCE(o.status_updated_at, o.created_at))) / 60)::INT AS elapsed_status_mins
                             FROM orders o
                             LEFT JOIN users u ON o.user_id = u.user_id
                             WHERE o.user_id = %s
@@ -419,7 +571,8 @@ class CanteenApiHandler(http.server.SimpleHTTPRequestHandler):
                             """,
                             f"""
                             SELECT o.order_id, o.user_id, u.name as student_name, o.order_type, o.priority, o.status,
-                                   o.payment_method, o.payment_status, o.total_price, o.created_at
+                                   o.payment_method, o.payment_status, o.total_price, o.created_at,
+                                   TIMESTAMPDIFF(MINUTE, COALESCE(o.status_updated_at, o.created_at), NOW()) AS elapsed_status_mins
                             FROM orders o
                             LEFT JOIN users u ON o.user_id = u.user_id
                             WHERE o.user_id = {uid}
@@ -431,7 +584,8 @@ class CanteenApiHandler(http.server.SimpleHTTPRequestHandler):
                         orders = run_query(
                             """
                             SELECT o.order_id, o.user_id, u.name AS student_name, o.order_type, o.priority, o.status,
-                                   o.payment_method, o.payment_status, o.total_price, o.created_at
+                                   o.payment_method, o.payment_status, o.total_price, o.created_at,
+                                   FLOOR(EXTRACT(EPOCH FROM (NOW() - COALESCE(o.status_updated_at, o.created_at))) / 60)::INT AS elapsed_status_mins
                             FROM orders o
                             LEFT JOIN users u ON o.user_id = u.user_id
                             ORDER BY o.order_id DESC
@@ -439,6 +593,11 @@ class CanteenApiHandler(http.server.SimpleHTTPRequestHandler):
                         )
 
                     self._hydrate_order_items(orders)
+                    for o in orders:
+                        try:
+                            o["elapsed_status_mins"] = max(0, int(o.get("elapsed_status_mins") or 0))
+                        except Exception:
+                            o["elapsed_status_mins"] = 0
                     self.send_json_response({"success": True, "orders": orders})
 
                 elif path == "/api/queues":
@@ -792,19 +951,132 @@ class CanteenApiHandler(http.server.SimpleHTTPRequestHandler):
                 )
                 self.send_json_response({"success": True, "order_id": order_id, "status": "pending"})
 
+            elif path == "/api/orders/update-status":
+                order_id = int(body.get("order_id"))
+                new_status = body.get("status", "preparing").strip().lower()
+                admin_id = int(body.get("admin_id", 0))
+
+                if admin_id > 0:
+                    admin_check = run_query(
+                        "SELECT role FROM users WHERE user_id = %s LIMIT 1",
+                        f"SELECT role FROM users WHERE user_id = {admin_id} LIMIT 1",
+                        params=(admin_id,),
+                    )
+                    if not admin_check or admin_check[0].get("role") != "admin":
+                        self.send_json_response({"success": False, "error": "Unauthorized: Only Admin can update order status."}, 403)
+                        return
+
+                if new_status not in ("pending", "preparing", "ready", "completed", "cancelled"):
+                    self.send_json_response({"success": False, "error": "Invalid order status"}, 400)
+                    return
+
+                run_query(
+                    "UPDATE orders SET status = %s, status_updated_at = NOW() WHERE order_id = %s",
+                    f"UPDATE orders SET status = '{new_status}', status_updated_at = NOW() WHERE order_id = {order_id}",
+                    params=(new_status, order_id),
+                    fetch=False,
+                )
+                self.send_json_response({"success": True, "order_id": order_id, "status": new_status})
+
+            elif path == "/api/orders/estimate":
+                start_node = str(body.get("start", "B1")).strip()
+                order_status = str(body.get("order_status", "pending")).strip().lower()
+                elapsed_mins = int(body.get("elapsed_mins", 0))
+                req_items = body.get("items", [])
+
+                menu_rows = run_query("SELECT food_name, prep_time_mins FROM menu")
+                prep_lookup = {}
+                for mr in menu_rows:
+                    pt = mr.get("prep_time_mins")
+                    prep_lookup[mr["food_name"].strip().lower()] = int(pt) if pt not in (None, "", "NULL") and int(pt) > 0 else 0
+
+                item_tokens = []
+                for itm in req_items:
+                    name = str(itm.get("food_name") or itm.get("item_name") or "").replace("|", " ").replace(";;", " ").strip()
+                    qty = max(1, int(itm.get("quantity", 1)))
+                    pmins = prep_lookup.get(name.lower(), 0)
+                    item_tokens.append(f"{name}|{qty}|{pmins}")
+
+                walk_spec, safety_buffer = get_walk_spec_and_buffer()
+                cpp_args = [
+                    "--estimate",
+                    "--start", start_node,
+                    "--status", order_status,
+                    "--elapsed", str(max(0, elapsed_mins)),
+                    "--buffer", str(safety_buffer),
+                    "--walk", walk_spec,
+                    "--items", ";;".join(item_tokens),
+                ]
+                cpp_result = run_cpp_nav(cpp_args)
+                cpp_result["success"] = True
+                self.send_json_response(cpp_result)
+
+            elif path == "/api/navigation/walk-times":
+                admin_id = int(body.get("admin_id", 0))
+                if admin_id > 0:
+                    admin_check = run_query(
+                        "SELECT role FROM users WHERE user_id = %s LIMIT 1",
+                        f"SELECT role FROM users WHERE user_id = {admin_id} LIMIT 1",
+                        params=(admin_id,),
+                    )
+                    if not admin_check or admin_check[0].get("role") != "admin":
+                        self.send_json_response({"success": False, "error": "Unauthorized: Admin access required."}, 403)
+                        return
+
+                edges = body.get("edges", [])
+                for edge in edges:
+                    ekey = str(edge.get("edge_key", "")).strip().upper()
+                    wt = edge.get("walk_time_mins")
+                    wt_val = int(wt) if wt not in (None, "", "NULL") and int(wt) > 0 else None
+                    if ekey:
+                        if USE_POSTGRES:
+                            run_pg_query(
+                                "UPDATE campus_walk_times SET walk_time_mins = %s WHERE edge_key = %s",
+                                params=(wt_val, ekey),
+                                fetch=False,
+                            )
+                        else:
+                            sql_wt = str(wt_val) if wt_val is not None else "NULL"
+                            run_mysql_query(
+                                f"UPDATE campus_walk_times SET walk_time_mins = {sql_wt} WHERE edge_key = '{ekey.replace(chr(39), '')}'",
+                                fetch=False,
+                            )
+
+                if "safety_buffer_mins" in body:
+                    buf_val = max(0, int(body.get("safety_buffer_mins", 2)))
+                    if USE_POSTGRES:
+                        run_pg_query(
+                            """
+                            INSERT INTO canteen_settings (setting_key, setting_value)
+                            VALUES ('safety_buffer_mins', %s)
+                            ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value
+                            """,
+                            params=(str(buf_val),),
+                            fetch=False,
+                        )
+                    else:
+                        run_mysql_query(
+                            f"INSERT INTO canteen_settings (setting_key, setting_value) VALUES ('safety_buffer_mins', '{buf_val}') ON DUPLICATE KEY UPDATE setting_value = '{buf_val}'",
+                            fetch=False,
+                        )
+
+                self.send_json_response({"success": True, "message": "Walking times and safety buffer saved."})
+
             elif path == "/api/menu/add":
                 raw_name = body.get("name", "").strip()
                 raw_cat = body.get("category", "General").strip()
                 price = float(body.get("price", 0))
                 avail = 1 if body.get("available", True) else 0
+                raw_prep = body.get("prep_time_mins")
+                prep_time = int(raw_prep) if raw_prep not in (None, "", "NULL") and int(raw_prep) > 0 else None
 
                 max_id_row = run_query("SELECT COALESCE(MAX(food_id), 0) + 1 AS next_id FROM menu")
                 next_id = int(max_id_row[0]["next_id"]) if max_id_row else 1
 
                 if USE_POSTGRES:
                     run_pg_query(
-                        "INSERT INTO menu (food_id, food_name, category, price, available) VALUES (%s, %s, %s, %s, %s)",
-                        params=(next_id, raw_name, raw_cat, price, avail),
+                        "INSERT INTO menu (food_id, food_name, category, price, available, prep_time_mins) VALUES (%s, %s, %s, %s, %s, %s)",
+                        params=(next_id, raw_name, raw_cat, price, avail, prep_time),
                         fetch=False,
                     )
                     run_pg_query(
@@ -814,8 +1086,9 @@ class CanteenApiHandler(http.server.SimpleHTTPRequestHandler):
                 else:
                     name = raw_name.replace("'", "''")
                     cat = raw_cat.replace("'", "''")
+                    prep_sql = str(prep_time) if prep_time is not None else "NULL"
                     run_mysql_query(
-                        f"INSERT INTO menu (food_id, food_name, category, price, available) VALUES ({next_id}, '{name}', '{cat}', {price}, {avail})",
+                        f"INSERT INTO menu (food_id, food_name, category, price, available, prep_time_mins) VALUES ({next_id}, '{name}', '{cat}', {price}, {avail}, {prep_sql})",
                         fetch=False,
                     )
                 self.send_json_response({"success": True, "message": f"Item added successfully with ID #{next_id}"})
@@ -826,13 +1099,16 @@ class CanteenApiHandler(http.server.SimpleHTTPRequestHandler):
                 raw_cat = body.get("category", "General").strip()
                 price = float(body.get("price", 0))
                 avail = 1 if body.get("available", True) else 0
+                raw_prep = body.get("prep_time_mins")
+                prep_time = int(raw_prep) if raw_prep not in (None, "", "NULL") and int(raw_prep) > 0 else None
 
                 name = raw_name.replace("'", "''")
                 cat = raw_cat.replace("'", "''")
+                prep_sql = str(prep_time) if prep_time is not None else "NULL"
                 run_query(
-                    "UPDATE menu SET food_name = %s, category = %s, price = %s, available = %s WHERE food_id = %s",
-                    f"UPDATE menu SET food_name = '{name}', category = '{cat}', price = {price}, available = {avail} WHERE food_id = {fid}",
-                    params=(raw_name, raw_cat, price, avail, fid),
+                    "UPDATE menu SET food_name = %s, category = %s, price = %s, available = %s, prep_time_mins = %s WHERE food_id = %s",
+                    f"UPDATE menu SET food_name = '{name}', category = '{cat}', price = {price}, available = {avail}, prep_time_mins = {prep_sql} WHERE food_id = {fid}",
+                    params=(raw_name, raw_cat, price, avail, prep_time, fid),
                     fetch=False,
                 )
                 self.send_json_response({"success": True, "message": "Item updated successfully"})

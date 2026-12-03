@@ -24,6 +24,7 @@
 
       <nav class="nav-links">
         <button id="nav-menu-btn" class="nav-btn active" onclick="showSection('menu-section')">Menu</button>
+        <button id="nav-campus-btn" class="nav-btn" onclick="showSection('navigation-section')">Campus Map</button>
         <button id="nav-orders-btn" class="nav-btn auth-student" onclick="showSection('orders-section')">My Orders</button>
         <button id="nav-admin-btn" class="nav-btn auth-admin" onclick="showSection('admin-section')">Admin Portal</button>
       </nav>
@@ -133,6 +134,32 @@
       <div id="undo-bar" class="undo-banner hidden">
         <span>⚠️ Just placed an order by mistake? You can undo the last action!</span>
         <button class="btn btn-sm btn-warning" onclick="undoLastOrderAction()">↩️ Undo Last Action</button>
+      </div>
+
+      <!-- Smart Departure & Start Location Card -->
+      <div class="dashboard-card smart-departure-card" style="margin-bottom: 18px;">
+        <div class="card-title-bar">
+          <div>
+            <h3>🚶 Smart Departure & Order Prep Estimate (C++ Calculated)</h3>
+            <span class="field-hint">Uses your C++ CampusGraph route, separate walking times &amp; estimated preparation time</span>
+          </div>
+          <div style="display: flex; align-items: center; gap: 10px;">
+            <label for="orders-start-node" class="field-hint" style="margin:0; font-weight:700;">From:</label>
+            <select id="orders-start-node" class="nav-select-inline" onchange="onStartLocationChange(this.value)">
+              <option value="B1">B1 - CS Dept</option>
+              <option value="SA">SA - Sharad Arena</option>
+              <option value="B3">B3 - Building 3</option>
+              <option value="B4">B4 - Building 4</option>
+              <option value="BC">BC - Boat Club</option>
+              <option value="KC">KC - Kiosk Coffee</option>
+              <option value="B2">B2 - AIML Dept</option>
+              <option value="CANTEEN">CANTEEN - Canteen</option>
+            </select>
+          </div>
+        </div>
+        <div class="card-body" id="orders-departure-summary">
+          <p class="field-hint">Place or select an active order to view your C++ preparation &amp; departure estimate.</p>
+        </div>
       </div>
 
       <div class="orders-table-wrapper">
@@ -262,6 +289,7 @@
                 <th>Dish Name</th>
                 <th>Category</th>
                 <th>Price (₹)</th>
+                <th>Est. Prep</th>
                 <th>Availability</th>
                 <th>Actions</th>
               </tr>
@@ -270,6 +298,142 @@
               <!-- Populated from MySQL Menu -->
             </tbody>
           </table>
+        </div>
+      </div>
+
+      <!-- Campus Walking Times & Smart Departure Settings (Admin Only) -->
+      <div class="dashboard-card" style="margin-top: 24px;">
+        <div class="card-title-bar">
+          <div>
+            <h3>🗺️ Campus Walking Times &amp; Smart Departure Buffer</h3>
+            <span class="field-hint">Configure actual walking times (mins) per edge separately from Dijkstra graph weights. Leave blank to keep unconfigured.</span>
+          </div>
+          <button class="btn btn-primary" onclick="saveWalkTimesConfig()">💾 Save Walking Times</button>
+        </div>
+        <div class="card-body">
+          <div class="walk-buffer-row">
+            <label for="admin-safety-buffer"><strong>Safety Buffer (mins):</strong></label>
+            <input type="number" id="admin-safety-buffer" min="0" max="30" step="1" value="2">
+            <span class="field-hint">Extra arrival margin subtracted before recommending departure.</span>
+          </div>
+          <div id="admin-walk-times-grid" class="walk-times-grid">
+            <!-- Dynamically populated for all 10 edges -->
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. CAMPUS NAVIGATION SECTION (C++ GRAPH & DIJKSTRA) -->
+    <section id="navigation-section" class="app-section">
+      <div class="section-header">
+        <div class="header-with-back">
+          <button class="btn btn-secondary btn-back" onclick="showSection('menu-section')">
+            ← Back to Menu
+          </button>
+          <div>
+            <h2>Campus Navigation to Canteen (C++ Graph &amp; Dijkstra)</h2>
+            <p>Click any campus node or select a starting location to compute the minimum-weight route in C++</p>
+          </div>
+        </div>
+        <div class="campus-controls">
+          <select id="campus-start-select" class="nav-select-inline" onchange="onStartLocationChange(this.value)">
+            <option value="B1">B1 - Building 1 (CS Dept)</option>
+            <option value="SA">SA - Sharad Arena</option>
+            <option value="B3">B3 - Building 3</option>
+            <option value="B4">B4 - Building 4</option>
+            <option value="BC">BC - Boat Club</option>
+            <option value="KC">KC - Kiosk Coffee</option>
+            <option value="B2">B2 - Building 2 (AIML Dept)</option>
+            <option value="CANTEEN">CANTEEN - Canteen</option>
+          </select>
+          <button class="btn btn-primary" onclick="fetchCampusRoute()">🧭 Find Shortest Route</button>
+        </div>
+      </div>
+
+      <div class="campus-layout">
+        <div class="campus-map-card">
+          <svg id="campus-svg" viewBox="0 0 1000 500" class="campus-svg" role="img" aria-label="Campus Navigation Graph">
+            <!-- 10 Confirmed Undirected Edges -->
+            <g class="campus-edges">
+              <line id="edge-B1-SA" class="campus-edge" x1="120" y1="215" x2="240" y2="90" />
+              <line id="edge-SA-B3" class="campus-edge" x1="240" y1="90" x2="470" y2="90" />
+              <line id="edge-B1-BC" class="campus-edge" x1="120" y1="215" x2="340" y2="225" />
+              <line id="edge-BC-B3" class="campus-edge" x1="340" y1="225" x2="470" y2="90" />
+              <line id="edge-B3-B4" class="campus-edge" x1="470" y1="90" x2="700" y2="90" />
+              <line id="edge-B4-CANTEEN" class="campus-edge" x1="700" y1="90" x2="810" y2="225" />
+              <line id="edge-BC-KC" class="campus-edge" x1="340" y1="225" x2="550" y2="275" />
+              <line id="edge-KC-CANTEEN" class="campus-edge" x1="550" y1="275" x2="810" y2="225" />
+              <line id="edge-KC-B2" class="campus-edge" x1="550" y1="275" x2="550" y2="375" />
+              <line id="edge-B2-CANTEEN" class="campus-edge" x1="550" y1="375" x2="810" y2="225" />
+            </g>
+
+            <!-- Edge Weights (Relative Graph Weights, not metres) -->
+            <g class="campus-weights">
+              <text class="edge-weight-label" x="166" y="142">2</text>
+              <text class="edge-weight-label" x="355" y="76">3</text>
+              <text class="edge-weight-label" x="230" y="208">3</text>
+              <text class="edge-weight-label" x="392" y="148">4</text>
+              <text class="edge-weight-label" x="585" y="76">1</text>
+              <text class="edge-weight-label" x="768" y="148">3</text>
+              <text class="edge-weight-label" x="445" y="238">3</text>
+              <text class="edge-weight-label" x="680" y="238">6</text>
+              <text class="edge-weight-label" x="566" y="328">1</text>
+              <text class="edge-weight-label" x="692" y="316">5</text>
+            </g>
+
+            <!-- 8 Confirmed Campus Nodes -->
+            <g class="campus-nodes">
+              <g id="node-SA" class="campus-node" onclick="selectCampusStart('SA')">
+                <circle cx="240" cy="90" r="28" />
+                <text x="240" y="95" class="node-id-text">SA</text>
+                <text x="240" y="135" class="node-sub-text">Sharad Arena</text>
+              </g>
+              <g id="node-B3" class="campus-node" onclick="selectCampusStart('B3')">
+                <circle cx="470" cy="90" r="28" />
+                <text x="470" y="95" class="node-id-text">B3</text>
+                <text x="470" y="135" class="node-sub-text">Building 3</text>
+              </g>
+              <g id="node-B4" class="campus-node" onclick="selectCampusStart('B4')">
+                <circle cx="700" cy="90" r="28" />
+                <text x="700" y="95" class="node-id-text">B4</text>
+                <text x="700" y="135" class="node-sub-text">Building 4</text>
+              </g>
+              <g id="node-B1" class="campus-node" onclick="selectCampusStart('B1')">
+                <circle cx="120" cy="215" r="28" />
+                <text x="120" y="220" class="node-id-text">B1</text>
+                <text x="120" y="260" class="node-sub-text">Bldg 1 (CS)</text>
+              </g>
+              <g id="node-BC" class="campus-node" onclick="selectCampusStart('BC')">
+                <circle cx="340" cy="225" r="28" />
+                <text x="340" y="230" class="node-id-text">BC</text>
+                <text x="340" y="270" class="node-sub-text">Boat Club</text>
+              </g>
+              <g id="node-KC" class="campus-node" onclick="selectCampusStart('KC')">
+                <circle cx="550" cy="275" r="28" />
+                <text x="550" y="280" class="node-id-text">KC</text>
+                <text x="550" y="318" class="node-sub-text">Kiosk Coffee</text>
+              </g>
+              <g id="node-B2" class="campus-node" onclick="selectCampusStart('B2')">
+                <circle cx="550" cy="375" r="28" />
+                <text x="550" y="380" class="node-id-text">B2</text>
+                <text x="550" y="420" class="node-sub-text">Bldg 2 (AIML)</text>
+              </g>
+              <g id="node-CANTEEN" class="campus-node destination" onclick="selectCampusStart('CANTEEN')">
+                <circle cx="810" cy="225" r="34" />
+                <text x="810" y="230" class="node-id-text">CANTEEN</text>
+                <text x="810" y="275" class="node-sub-text">Destination</text>
+              </g>
+            </g>
+          </svg>
+        </div>
+
+        <div class="dashboard-card campus-result-card">
+          <div class="card-title-bar">
+            <h3>📍 Shortest Route Details</h3>
+          </div>
+          <div class="card-body" id="campus-route-details">
+            <p class="field-hint">Select a starting node to run C++ Dijkstra's algorithm.</p>
+          </div>
         </div>
       </div>
     </section>
@@ -315,6 +479,10 @@
           <p class="field-hint" style="font-size: 11px; margin-top: 4px;">Status will be tracked as <strong>Pending</strong> until verified by staff.</p>
         </div>
 
+        <div class="cart-summary-row">
+          <span>Est. Prep Time:</span>
+          <span id="cart-prep-estimate" class="field-hint" style="margin:0; font-weight:700;">—</span>
+        </div>
         <div class="cart-summary-row">
           <span>Subtotal:</span>
           <span id="cart-subtotal">₹0.00</span>
@@ -432,6 +600,11 @@
             <label for="menu-form-price">Price (₹)</label>
             <input type="number" id="menu-form-price" min="5" step="1" required placeholder="50">
           </div>
+        </div>
+        <div class="form-group">
+          <label for="menu-form-prep-time">Estimated Prep Time (mins, optional)</label>
+          <input type="number" id="menu-form-prep-time" min="1" max="120" step="1" placeholder="Leave blank for Not Configured">
+          <p class="field-hint">Provisional estimate shown to students. Leave blank to mark as Not Configured.</p>
         </div>
         <div class="form-group">
           <label class="checkbox-container">

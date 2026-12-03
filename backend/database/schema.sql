@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS menu (
   category VARCHAR(80) NOT NULL DEFAULT 'General',
   price DECIMAL(10, 2) NOT NULL,
   available TINYINT(1) NOT NULL DEFAULT 1,
+  prep_time_mins INT NULL DEFAULT NULL,
   PRIMARY KEY (food_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -51,6 +52,7 @@ CREATE TABLE IF NOT EXISTS orders (
   payment_status VARCHAR(50) NOT NULL DEFAULT 'Pending',
   total_price DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  status_updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (order_id),
   KEY idx_orders_user_id (user_id),
   KEY idx_orders_status_priority (status, priority),
@@ -84,6 +86,27 @@ CREATE TABLE IF NOT EXISTS food_popularity (
   PRIMARY KEY (food_name)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- ----------------------------------------------------------------------------
+-- 6. Campus Edge Walking Times (Separate from Dijkstra Graph Weights)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS campus_walk_times (
+  edge_key VARCHAR(30) NOT NULL,
+  from_node VARCHAR(20) NOT NULL,
+  to_node VARCHAR(20) NOT NULL,
+  graph_weight INT NOT NULL,
+  walk_time_mins INT NULL DEFAULT NULL,
+  PRIMARY KEY (edge_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 7. Canteen Settings (e.g., Smart Departure Safety Buffer)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS canteen_settings (
+  setting_key VARCHAR(60) NOT NULL,
+  setting_value VARCHAR(100) NOT NULL,
+  PRIMARY KEY (setting_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- ============================================================================
 -- Seed Data (Idempotent: safe to re-run without overwriting existing data)
 -- ============================================================================
@@ -95,20 +118,36 @@ INSERT IGNORE INTO users (user_id, name, email, password, role) VALUES
   (2, 'Canteen Admin', 'admin@canteen.com', 'admin123', 'admin'),
   (3, 'Prof. Kulkarni', 'faculty@vit.edu', 'faculty123', 'faculty');
 
--- Sample Menu Catalog across all 7 UI categories
-INSERT IGNORE INTO menu (food_id, food_name, category, price, available) VALUES
-  (1, 'Vada Pav', 'Snacks', 20.00, 1),
-  (2, 'Samosa Plate', 'Snacks', 30.00, 1),
-  (3, 'Misal Pav', 'Breakfast', 55.00, 1),
-  (4, 'Poha', 'Breakfast', 25.00, 1),
-  (5, 'Masala Dosa', 'South Indian', 60.00, 1),
-  (6, 'Idli Sambar', 'South Indian', 40.00, 1),
-  (7, 'Veg Cheese Sandwich', 'Fast Food', 50.00, 1),
-  (8, 'Schezwan Fried Rice', 'Meals', 85.00, 1),
-  (9, 'Veg Mini Thali', 'Meals', 100.00, 1),
-  (10, 'Paneer Tikka Roll', 'Rolls', 75.00, 1),
-  (11, 'Cold Coffee', 'Beverages', 45.00, 1),
-  (12, 'Masala Chai', 'Beverages', 15.00, 1);
+-- Sample Menu Catalog across all 7 UI categories (with initial provisional prep times)
+INSERT IGNORE INTO menu (food_id, food_name, category, price, available, prep_time_mins) VALUES
+  (1, 'Vada Pav', 'Snacks', 20.00, 1, 3),
+  (2, 'Samosa Plate', 'Snacks', 30.00, 1, 3),
+  (3, 'Misal Pav', 'Breakfast', 55.00, 1, 6),
+  (4, 'Poha', 'Breakfast', 25.00, 1, 4),
+  (5, 'Masala Dosa', 'South Indian', 60.00, 1, 8),
+  (6, 'Idli Sambar', 'South Indian', 40.00, 1, 4),
+  (7, 'Veg Cheese Sandwich', 'Fast Food', 50.00, 1, 6),
+  (8, 'Schezwan Fried Rice', 'Meals', 85.00, 1, 10),
+  (9, 'Veg Mini Thali', 'Meals', 100.00, 1, 9),
+  (10, 'Paneer Tikka Roll', 'Rolls', 75.00, 1, 8),
+  (11, 'Cold Coffee', 'Beverages', 45.00, 1, 3),
+  (12, 'Masala Chai', 'Beverages', 15.00, 1, 3);
+
+-- Confirmed 10 campus edges (walking times start NULL until configured by Admin)
+INSERT IGNORE INTO campus_walk_times (edge_key, from_node, to_node, graph_weight, walk_time_mins) VALUES
+  ('B1-SA', 'B1', 'SA', 2, NULL),
+  ('SA-B3', 'SA', 'B3', 3, NULL),
+  ('B1-BC', 'B1', 'BC', 3, NULL),
+  ('BC-B3', 'BC', 'B3', 4, NULL),
+  ('B3-B4', 'B3', 'B4', 1, NULL),
+  ('B4-CANTEEN', 'B4', 'CANTEEN', 3, NULL),
+  ('BC-KC', 'BC', 'KC', 3, NULL),
+  ('KC-CANTEEN', 'KC', 'CANTEEN', 6, NULL),
+  ('KC-B2', 'KC', 'B2', 1, NULL),
+  ('B2-CANTEEN', 'B2', 'CANTEEN', 5, NULL);
+
+INSERT IGNORE INTO canteen_settings (setting_key, setting_value) VALUES
+  ('safety_buffer_mins', '2');
 
 -- Initial Popularity Counts for FoodHashTable Analytics
 INSERT IGNORE INTO food_popularity (food_name, order_count) VALUES
