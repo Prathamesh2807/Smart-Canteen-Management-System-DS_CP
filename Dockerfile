@@ -10,7 +10,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 
-RUN g++ -std=c++11 backend/nav_cli.cpp backend/data_structures/CampusGraph.cpp backend/data_structures/OrderPrepCalculator.cpp -o backend/nav_cli
+RUN g++ -std=c++11 backend/nav_cli.cpp backend/data_structures/CampusGraph.cpp backend/data_structures/OrderPrepCalculator.cpp -o backend/nav_cli \
+    && g++ -std=c++11 backend/menu_heap_cli.cpp backend/data_structures/MenuPriceHeap.cpp -o backend/menu_heap_cli
 
 EXPOSE 8000
 

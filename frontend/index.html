@@ -74,8 +74,9 @@
           <p>Powered by Linked Lists, Queues & Hash Table Popularity Tracking</p>
           
           <div class="search-bar-container">
-            <input type="text" id="menu-search-input" placeholder="Search dish name, e.g. Vada Pav, Misal, Dosa..." oninput="handleSearch()">
+            <input type="text" id="menu-search-input" placeholder="Search 140+ dishes, e.g. Vada Pav, Dosa, Frankie, Maggi..." oninput="handleSearch()">
             <span class="search-icon">🔍</span>
+            <button type="button" id="clear-search-btn" class="clear-search-btn hidden" onclick="clearMenuSearch()" title="Clear search">✕</button>
           </div>
         </div>
         
@@ -94,23 +95,75 @@
         </div>
       </div>
 
-      <!-- Category Filter Pills -->
+      <!-- Horizontal Scrollable Category Navigation -->
       <div class="categories-bar" id="category-pills">
-        <button class="cat-pill active" onclick="filterCategory('All')">All Items</button>
-        <button class="cat-pill" onclick="filterCategory('Snacks')">Snacks</button>
-        <button class="cat-pill" onclick="filterCategory('Breakfast')">Breakfast</button>
-        <button class="cat-pill" onclick="filterCategory('South Indian')">South Indian</button>
-        <button class="cat-pill" onclick="filterCategory('Fast Food')">Fast Food</button>
-        <button class="cat-pill" onclick="filterCategory('Meals')">Meals</button>
-        <button class="cat-pill" onclick="filterCategory('Rolls')">Rolls</button>
-        <button class="cat-pill" onclick="filterCategory('Beverages')">Beverages</button>
+        <button class="cat-pill active" data-cat="All" onclick="filterCategory('All')">All Items</button>
+        <button class="cat-pill" data-cat="Breakfast" onclick="filterCategory('Breakfast')">Breakfast</button>
+        <button class="cat-pill" data-cat="Maharashtrian Snacks" onclick="filterCategory('Maharashtrian Snacks')">Maharashtrian Snacks</button>
+        <button class="cat-pill" data-cat="South Indian" onclick="filterCategory('South Indian')">South Indian</button>
+        <button class="cat-pill" data-cat="Sandwiches & Burgers" onclick="filterCategory('Sandwiches & Burgers')">Sandwiches &amp; Burgers</button>
+        <button class="cat-pill" data-cat="Rolls & Frankie" onclick="filterCategory('Rolls & Frankie')">Rolls &amp; Frankie</button>
+        <button class="cat-pill" data-cat="Chinese" onclick="filterCategory('Chinese')">Chinese</button>
+        <button class="cat-pill" data-cat="Maggi & Quick Bites" onclick="filterCategory('Maggi & Quick Bites')">Maggi &amp; Quick Bites</button>
+        <button class="cat-pill" data-cat="Meals & Thalis" onclick="filterCategory('Meals & Thalis')">Meals &amp; Thalis</button>
+        <button class="cat-pill" data-cat="Pizza" onclick="filterCategory('Pizza')">Pizza</button>
+        <button class="cat-pill" data-cat="Beverages" onclick="filterCategory('Beverages')">Beverages</button>
+        <button class="cat-pill" data-cat="Desserts & Sweets" onclick="filterCategory('Desserts & Sweets')">Desserts &amp; Sweets</button>
       </div>
 
-      <!-- Food Items Grid -->
+      <!-- Filter & Sort Toolbar -->
+      <div class="menu-toolbar">
+        <div class="toolbar-filters">
+          <button type="button" id="filter-veg-btn" class="filter-chip" onclick="toggleVegFilter()">🟢 Veg Only</button>
+          <button type="button" id="filter-avail-btn" class="filter-chip" onclick="toggleAvailFilter()">✅ Available Only</button>
+          <select id="filter-price-range" class="toolbar-select" onchange="handleFilterChange()" aria-label="Price Range">
+            <option value="all">All Prices</option>
+            <option value="under40">Under ₹40</option>
+            <option value="40to80">₹40 – ₹80</option>
+            <option value="above80">Above ₹80</option>
+          </select>
+        </div>
+
+        <div class="toolbar-sort">
+          <label for="menu-sort-select" class="field-hint" style="margin:0; font-weight:700;">Sort:</label>
+          <select id="menu-sort-select" class="toolbar-select" onchange="handleFilterChange()">
+            <option value="default">Category Order</option>
+            <option value="price-asc">Price: Low to High</option>
+            <option value="price-desc">Price: High to Low</option>
+            <option value="name-asc">Name: A to Z</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- Active Filters & Results Summary -->
+      <div id="active-filters-bar" class="active-filters-bar hidden">
+        <div id="active-filter-chips" class="active-filter-chips"></div>
+        <button type="button" class="btn btn-sm btn-secondary" onclick="clearAllMenuFilters()">✕ Clear All Filters</button>
+      </div>
+
+      <!-- Popular Section (Only shown when actual order popularity data exists) -->
+      <div id="popular-section" class="featured-strip hidden">
+        <div class="strip-header">
+          <h3>🔥 Popular Right Now</h3>
+          <span class="field-hint">Based on real student &amp; staff orders</span>
+        </div>
+        <div id="popular-grid" class="featured-row"></div>
+      </div>
+
+      <!-- Recently Added Section (Based on actual menu item created_at timestamps) -->
+      <div id="recently-added-section" class="featured-strip hidden">
+        <div class="strip-header">
+          <h3>🆕 Recently Added</h3>
+          <span class="field-hint">Newest dishes added by Canteen Admin</span>
+        </div>
+        <div id="recently-added-grid" class="featured-row"></div>
+      </div>
+
+      <!-- Food Items Grid / Categorized Sections -->
       <div class="menu-grid-container">
-        <div id="menu-grid" class="menu-grid">
-          <!-- Dynamically filled by JS -->
-          <div class="loader-spinner">Loading Menu from MySQL...</div>
+        <div id="menu-results-count" class="menu-results-count"></div>
+        <div id="menu-grid" class="menu-sections-wrap">
+          <div class="loader-spinner">⏳ Loading Canteen Menu...</div>
         </div>
       </div>
     </section>
@@ -282,22 +335,53 @@
           </button>
         </div>
         <div class="card-body">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>ID</th>
-                <th>Dish Name</th>
-                <th>Category</th>
-                <th>Price (₹)</th>
-                <th>Est. Prep</th>
-                <th>Availability</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody id="admin-menu-tbody">
-              <!-- Populated from MySQL Menu -->
-            </tbody>
-          </table>
+          <!-- Admin Search & Filter Controls -->
+          <div class="admin-menu-filters">
+            <input type="text" id="admin-menu-search" placeholder="Search dish name..." oninput="renderAdminMenuTable()">
+            <select id="admin-menu-cat-filter" onchange="renderAdminMenuTable()">
+              <option value="All">All Categories</option>
+              <option value="Breakfast">Breakfast</option>
+              <option value="Maharashtrian Snacks">Maharashtrian Snacks</option>
+              <option value="South Indian">South Indian</option>
+              <option value="Sandwiches & Burgers">Sandwiches &amp; Burgers</option>
+              <option value="Rolls & Frankie">Rolls &amp; Frankie</option>
+              <option value="Chinese">Chinese</option>
+              <option value="Maggi & Quick Bites">Maggi &amp; Quick Bites</option>
+              <option value="Meals & Thalis">Meals &amp; Thalis</option>
+              <option value="Pizza">Pizza</option>
+              <option value="Beverages">Beverages</option>
+              <option value="Desserts & Sweets">Desserts &amp; Sweets</option>
+            </select>
+            <select id="admin-menu-avail-filter" onchange="renderAdminMenuTable()">
+              <option value="all">All Status</option>
+              <option value="available">Available Only</option>
+              <option value="unavailable">Unavailable Only</option>
+            </select>
+            <select id="admin-menu-veg-filter" onchange="renderAdminMenuTable()">
+              <option value="all">Veg &amp; Non-Veg</option>
+              <option value="veg">Veg Only</option>
+              <option value="nonveg">Non-Veg Only</option>
+            </select>
+          </div>
+          <div class="scrollable-y" style="max-height: 460px;">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Photo</th>
+                  <th>Dish Name</th>
+                  <th>Category</th>
+                  <th>Price (₹)</th>
+                  <th>Est. Prep</th>
+                  <th>Availability</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="admin-menu-tbody">
+                <!-- Populated from Menu DB -->
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
 
@@ -585,36 +669,52 @@
         </div>
         <div class="form-row">
           <div class="form-group">
-            <label for="menu-form-category">Category</label>
+            <label for="menu-form-category">Category *</label>
             <select id="menu-form-category" required>
-              <option value="Snacks">Snacks</option>
               <option value="Breakfast">Breakfast</option>
+              <option value="Maharashtrian Snacks">Maharashtrian Snacks</option>
               <option value="South Indian">South Indian</option>
-              <option value="Fast Food">Fast Food</option>
-              <option value="Meals">Meals</option>
-              <option value="Rolls">Rolls</option>
+              <option value="Sandwiches & Burgers">Sandwiches &amp; Burgers</option>
+              <option value="Rolls & Frankie">Rolls &amp; Frankie</option>
+              <option value="Chinese">Chinese</option>
+              <option value="Maggi & Quick Bites">Maggi &amp; Quick Bites</option>
+              <option value="Meals & Thalis">Meals &amp; Thalis</option>
+              <option value="Pizza">Pizza</option>
               <option value="Beverages">Beverages</option>
+              <option value="Desserts & Sweets">Desserts &amp; Sweets</option>
             </select>
           </div>
           <div class="form-group">
-            <label for="menu-form-price">Price (₹)</label>
-            <input type="number" id="menu-form-price" min="5" step="1" required placeholder="50">
+            <label for="menu-form-price">Price (₹) *</label>
+            <input type="number" id="menu-form-price" min="0" step="1" required placeholder="50">
           </div>
         </div>
         <div class="form-group">
-          <label for="menu-form-prep-time">Estimated Prep Time (mins, optional)</label>
-          <input type="number" id="menu-form-prep-time" min="1" max="120" step="1" placeholder="Leave blank for Not Configured">
-          <p class="field-hint">Provisional estimate shown to students. Leave blank to mark as Not Configured.</p>
+          <label for="menu-form-prep-time">Preparation Time (mins) <span id="prep-required-star">*</span></label>
+          <input type="number" id="menu-form-prep-time" min="1" max="120" step="1" placeholder="e.g. 6">
+          <p class="field-hint">Required when adding a new item. Seeded items without timings remain Not Configured until set.</p>
         </div>
         <div class="form-group">
+          <label for="menu-form-image-url">Food Image URL (optional)</label>
+          <input type="text" id="menu-form-image-url" placeholder="https://... or images/food/vada_pav.jpg">
+          <p class="field-hint">Enter a valid http(s) URL or local images/ path.</p>
+        </div>
+        <div class="form-row" style="margin-bottom: 14px;">
+          <label class="checkbox-container">
+            <input type="checkbox" id="menu-form-is-veg" checked>
+            <span class="checkmark"></span>
+            Vegetarian Item
+          </label>
           <label class="checkbox-container">
             <input type="checkbox" id="menu-form-available" checked>
             <span class="checkmark"></span>
-            Item Available for Ordering
+            Available for Ordering
           </label>
         </div>
         <button type="submit" class="btn btn-primary btn-block btn-lg">Save Menu Item</button>
       </form>
+    </div>
+  </div>
   <!-- LIVE QUEUE INSPECTOR MODAL -->
   <div id="live-queue-modal" class="modal-overlay hidden" onclick="handleModalBackdrop(event, 'live-queue-modal')">
     <div class="modal-content" style="max-width: 650px;">

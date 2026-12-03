@@ -13,9 +13,17 @@ const MAX_INSTANT_PLATES = 50;
 const state = {
   user: JSON.parse(localStorage.getItem('canteen_user')) || null,
   menu: [],
+  popularity: [],
   cart: JSON.parse(localStorage.getItem('canteen_cart')) || [],
   activeCategory: 'All',
   searchQuery: '',
+  vegOnly: false,
+  availOnly: false,
+  priceRange: 'all',
+  sortBy: 'default',
+  menuVersion: 0,
+  heapFilterKey: '',
+  heapSortedMenu: null,
   undoStack: JSON.parse(localStorage.getItem('canteen_undo_stack')) || [], // LIFO Order Undo Stack
   cachedUserOrders: [] // Cached orders for 1s live countdown ticking
 };
@@ -279,101 +287,436 @@ function logout() {
 }
 
 // MENU & SEARCH
+const MENU_CATEGORIES_ORDER = [
+  'Breakfast',
+  'Maharashtrian Snacks',
+  'South Indian',
+  'Sandwiches & Burgers',
+  'Rolls & Frankie',
+  'Chinese',
+  'Maggi & Quick Bites',
+  'Meals & Thalis',
+  'Pizza',
+  'Beverages',
+  'Desserts & Sweets'
+];
+
 async function loadMenu() {
+  const container = document.getElementById('menu-grid');
+  if (container && state.menu.length === 0) {
+    container.innerHTML = `<div class="loader-spinner">⏳ Loading Canteen Menu...</div>`;
+  }
   try {
-    const res = await fetch(`${API_BASE}/menu`);
-    const data = await res.json();
+    const [menuRes, popRes] = await Promise.all([
+      fetch(`${API_BASE}/menu`),
+      fetch(`${API_BASE}/popularity`).catch(() => null)
+    ]);
+    const data = await menuRes.json();
+    if (popRes) {
+      try {
+        const popData = await popRes.json();
+        if (popData.success && Array.isArray(popData.popularity)) {
+          state.popularity = popData.popularity;
+        }
+      } catch (e) {}
+    }
     if (data.success) {
       state.menu = data.menu;
+      state.menuVersion += 1;
+      state.heapSortedMenu = null;
+      state.heapFilterKey = '';
+      renderPopularSection();
+      renderRecentlyAddedSection();
       renderMenu();
     }
   } catch (err) {
-    document.getElementById('menu-grid').innerHTML = `
-      <div class="empty-state">
-        <p>⚠️ Could not connect to Canteen API. Ensure backend server is running.</p>
-      </div>`;
+    if (container) {
+      container.innerHTML = `
+        <div class="empty-state">
+          <p>⚠️ Could not connect to Canteen API. Ensure backend server is running.</p>
+        </div>`;
+    }
   }
 }
 
 function filterCategory(cat) {
   state.activeCategory = cat;
   document.querySelectorAll('.cat-pill').forEach(btn => {
-    btn.classList.toggle('active', btn.textContent.trim().toLowerCase() === cat.toLowerCase() || (cat === 'All' && btn.textContent.trim() === 'All Items'));
+    const btnCat = btn.dataset.cat || '';
+    btn.classList.toggle('active', btnCat.toLowerCase() === cat.toLowerCase());
   });
   renderMenu();
 }
 
 function handleSearch() {
-  state.searchQuery = document.getElementById('menu-search-input').value.trim().toLowerCase();
+  const input = document.getElementById('menu-search-input');
+  state.searchQuery = input ? input.value.trim().toLowerCase() : '';
+  const clearBtn = document.getElementById('clear-search-btn');
+  if (clearBtn) {
+    clearBtn.classList.toggle('hidden', state.searchQuery.length === 0);
+  }
   renderMenu();
 }
 
-function renderMenu() {
-  const container = document.getElementById('menu-grid');
-  let items = state.menu;
+function clearMenuSearch() {
+  const input = document.getElementById('menu-search-input');
+  if (input) input.value = '';
+  handleSearch();
+}
 
-  if (state.activeCategory !== 'All') {
-    items = items.filter(i => i.category.toLowerCase() === state.activeCategory.toLowerCase());
+function toggleVegFilter() {
+  state.vegOnly = !state.vegOnly;
+  const btn = document.getElementById('filter-veg-btn');
+  if (btn) btn.classList.toggle('active', state.vegOnly);
+  renderMenu();
+}
+
+function toggleAvailFilter() {
+  state.availOnly = !state.availOnly;
+  const btn = document.getElementById('filter-avail-btn');
+  if (btn) btn.classList.toggle('active', state.availOnly);
+  renderMenu();
+}
+
+function handleFilterChange() {
+  const priceSel = document.getElementById('filter-price-range');
+  const sortSel = document.getElementById('menu-sort-select');
+  state.priceRange = priceSel ? priceSel.value : 'all';
+  state.sortBy = sortSel ? sortSel.value : 'default';
+  renderMenu();
+}
+
+function clearAllMenuFilters() {
+  state.activeCategory = 'All';
+  state.searchQuery = '';
+  state.vegOnly = false;
+  state.availOnly = false;
+  state.priceRange = 'all';
+  state.sortBy = 'default';
+
+  const searchInput = document.getElementById('menu-search-input');
+  if (searchInput) searchInput.value = '';
+  const clearBtn = document.getElementById('clear-search-btn');
+  if (clearBtn) clearBtn.classList.add('hidden');
+  const vegBtn = document.getElementById('filter-veg-btn');
+  if (vegBtn) vegBtn.classList.remove('active');
+  const availBtn = document.getElementById('filter-avail-btn');
+  if (availBtn) availBtn.classList.remove('active');
+  const priceSel = document.getElementById('filter-price-range');
+  if (priceSel) priceSel.value = 'all';
+  const sortSel = document.getElementById('menu-sort-select');
+  if (sortSel) sortSel.value = 'default';
+
+  document.querySelectorAll('.cat-pill').forEach(btn => {
+    btn.classList.toggle('active', (btn.dataset.cat || '') === 'All');
+  });
+
+  renderMenu();
+}
+
+function updateActiveFiltersBar() {
+  const bar = document.getElementById('active-filters-bar');
+  const chipsEl = document.getElementById('active-filter-chips');
+  if (!bar || !chipsEl) return;
+
+  const chips = [];
+  if (state.activeCategory !== 'All') chips.push(`Category: ${state.activeCategory}`);
+  if (state.searchQuery) chips.push(`Search: "${state.searchQuery}"`);
+  if (state.vegOnly) chips.push('Veg Only');
+  if (state.availOnly) chips.push('Available Only');
+  if (state.priceRange === 'under40') chips.push('Price: Under ₹40');
+  if (state.priceRange === '40to80') chips.push('Price: ₹40 – ₹80');
+  if (state.priceRange === 'above80') chips.push('Price: Above ₹80');
+  if (state.sortBy !== 'default') {
+    const sortLabels = { 'price-asc': 'Price Low → High', 'price-desc': 'Price High → Low', 'name-asc': 'Name A → Z' };
+    chips.push(`Sort: ${sortLabels[state.sortBy] || state.sortBy}`);
   }
 
-  if (state.searchQuery) {
-    items = items.filter(i => i.food_name.toLowerCase().includes(state.searchQuery) || i.category.toLowerCase().includes(state.searchQuery));
+  if (chips.length === 0) {
+    bar.classList.add('hidden');
+    chipsEl.innerHTML = '';
+  } else {
+    bar.classList.remove('hidden');
+    chipsEl.innerHTML = chips.map(c => `<span class="active-filter-pill">${c}</span>`).join('');
+  }
+}
+
+function buildFoodCardHtml(item, extraBadge = '') {
+  const cartItem = state.cart.find(c => c.food_id === item.food_id);
+  const cartQty = cartItem ? cartItem.quantity : 0;
+  const imgSrc = item.image_url || 'images/food/default_food.svg';
+
+  let actionButtonHtml = '';
+  if (!item.available) {
+    actionButtonHtml = `<button class="btn btn-sm btn-secondary" disabled style="opacity:0.6; cursor:not-allowed;">Sold Out</button>`;
+  } else if (cartQty > 0) {
+    actionButtonHtml = `
+      <div class="card-qty-control">
+        <button class="btn-card-qty" onclick="updateCartQty(${item.food_id}, -1)" title="Decrease">－</button>
+        <span class="card-qty-value">${cartQty}</span>
+        <button class="btn-card-qty" onclick="updateCartQty(${item.food_id}, 1)" title="Increase">＋</button>
+      </div>
+    `;
+  } else {
+    actionButtonHtml = `
+      <button class="btn btn-add-cart btn-sm" onclick="addToCart(${item.food_id})">
+        ➕ Add to Cart
+      </button>
+    `;
+  }
+
+  const freqBadgeHtml = cartQty > 0
+    ? `<span class="food-cart-freq-badge">🛒 ${cartQty} in cart</span>`
+    : (extraBadge ? `<span class="food-cart-freq-badge">${extraBadge}</span>` : '');
+
+  const soldOutHtml = !item.available ? `<span class="food-soldout-badge">Unavailable</span>` : '';
+
+  const prepText = item.prep_time_mins
+    ? `⏱️ Est. Prep: ~${item.prep_time_mins} mins`
+    : `⏱️ Prep: Not Configured`;
+
+  const vegTitle = item.is_veg ? 'Vegetarian' : 'Non-Vegetarian';
+
+  return `
+    <div class="food-card ${cartQty > 0 ? 'in-cart' : ''} ${!item.available ? 'unavailable-card' : ''}">
+      <div class="food-card-header">
+        <img class="food-photo" src="${imgSrc}" alt="${item.food_name}" loading="lazy"
+             onerror="this.onerror=null; this.src='images/food/default_food.svg';">
+        <span class="food-category-tag">${item.category}</span>
+        ${freqBadgeHtml}
+        ${soldOutHtml}
+      </div>
+      <div class="food-card-body">
+        <div style="display:flex; align-items:center; gap:7px; margin-bottom:4px;">
+          <span class="veg-badge ${item.is_veg ? '' : 'nonveg'}" title="${vegTitle}"></span>
+          <h4 class="food-title" style="margin-bottom:0;">${item.food_name}</h4>
+        </div>
+        <p class="field-hint">${prepText}</p>
+        <div class="food-card-footer">
+          <span class="food-price">₹${item.price.toFixed(2)}</span>
+          ${actionButtonHtml}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderPopularSection() {
+  const sec = document.getElementById('popular-section');
+  const grid = document.getElementById('popular-grid');
+  if (!sec || !grid) return;
+
+  if (!state.popularity || state.popularity.length === 0 || state.menu.length === 0) {
+    sec.classList.add('hidden');
+    return;
+  }
+
+  const popularCards = [];
+  state.popularity.forEach(p => {
+    if (p.order_count > 0) {
+      const match = state.menu.find(m => m.food_name.toLowerCase() === p.food_name.toLowerCase() && m.available);
+      if (match) {
+        popularCards.push({ item: match, count: p.order_count });
+      }
+    }
+  });
+
+  if (popularCards.length === 0) {
+    sec.classList.add('hidden');
+    return;
+  }
+
+  sec.classList.remove('hidden');
+  grid.innerHTML = popularCards.slice(0, 8).map(x => buildFoodCardHtml(x.item, `🔥 ${x.count} ordered`)).join('');
+}
+
+function renderRecentlyAddedSection() {
+  const sec = document.getElementById('recently-added-section');
+  const grid = document.getElementById('recently-added-grid');
+  if (!sec || !grid || state.menu.length === 0) {
+    if (sec) sec.classList.add('hidden');
+    return;
+  }
+
+  const withDates = state.menu
+    .filter(m => m.created_at)
+    .map(m => ({ item: m, ts: new Date(String(m.created_at).replace(' ', 'T')).getTime() }))
+    .filter(x => !Number.isNaN(x.ts));
+
+  if (withDates.length === 0) {
+    sec.classList.add('hidden');
+    return;
+  }
+
+  const minTs = Math.min(...withDates.map(x => x.ts));
+  const recentOnly = withDates
+    .filter(x => x.ts > minTs + 60000)
+    .sort((a, b) => b.ts - a.ts || b.item.food_id - a.item.food_id);
+
+  if (recentOnly.length === 0) {
+    sec.classList.add('hidden');
+    return;
+  }
+
+  sec.classList.remove('hidden');
+  grid.innerHTML = recentOnly.slice(0, 8).map(x => buildFoodCardHtml(x.item, '🆕 New')).join('');
+}
+
+let heapSortRequestSeq = 0;
+
+function renderMenuItemsOutput(container, countEl, items, suffixLabel = '') {
+  if (countEl) {
+    countEl.textContent = `Showing ${items.length} of ${state.menu.length} menu items${suffixLabel}`;
   }
 
   if (items.length === 0) {
     container.innerHTML = `
-      <div style="grid-column: 1/-1; text-align: center; padding: 40px;">
-        <h3>No food items found matching your criteria</h3>
-        <p class="field-hint">Try searching for a different dish or category.</p>
+      <div class="empty-state" style="text-align: center; padding: 48px 20px;">
+        <p style="font-size: 36px; margin-bottom: 8px;">🍽️</p>
+        <h3>No food items found matching your filters</h3>
+        <p class="field-hint" style="margin-bottom: 16px;">Try clearing your search or adjusting category and price filters.</p>
+        <button class="btn btn-primary btn-sm" onclick="clearAllMenuFilters()">✕ Clear All Filters</button>
       </div>`;
     return;
   }
 
-  container.innerHTML = items.map(item => {
-    const emoji = categoryEmojis[item.category] || '🍽️';
-    const cartItem = state.cart.find(c => c.food_id === item.food_id);
-    const cartQty = cartItem ? cartItem.quantity : 0;
+  if (state.activeCategory === 'All' && !state.searchQuery && state.sortBy === 'default') {
+    const allCats = [...MENU_CATEGORIES_ORDER];
+    items.forEach(it => {
+      if (!allCats.includes(it.category)) allCats.push(it.category);
+    });
 
-    const actionButtonHtml = cartQty > 0
-      ? `
-        <div class="card-qty-control">
-          <button class="btn-card-qty" onclick="updateCartQty(${item.food_id}, -1)" title="Decrease">－</button>
-          <span class="card-qty-value">${cartQty}</span>
-          <button class="btn-card-qty" onclick="updateCartQty(${item.food_id}, 1)" title="Increase">＋</button>
-        </div>
-      `
-      : `
-        <button class="btn btn-add-cart btn-sm" onclick="addToCart(${item.food_id})">
-          ➕ Add to Cart
-        </button>
-      `;
-
-    const freqBadgeHtml = cartQty > 0
-      ? `<span class="food-cart-freq-badge">🛒 ${cartQty} in cart</span>`
-      : '';
-
-    const prepText = item.prep_time_mins
-      ? `⏱️ Est. Prep: ~${item.prep_time_mins} mins (Provisional)`
-      : `⏱️ Prep: Not Configured`;
-
-    return `
-      <div class="food-card ${cartQty > 0 ? 'in-cart' : ''}">
-        <div class="food-card-header">
-          <span class="food-category-tag">${item.category}</span>
-          ${freqBadgeHtml}
-          ${emoji}
-        </div>
-        <div class="food-card-body">
-          <h4 class="food-title">${item.food_name}</h4>
-          <p class="field-hint">Item #${item.food_id} • ${prepText}</p>
-          <div class="food-card-footer">
-            <span class="food-price">₹${item.price.toFixed(2)}</span>
-            ${actionButtonHtml}
+    const sectionsHtml = allCats.map(cat => {
+      const catItems = items.filter(i => i.category === cat);
+      if (catItems.length === 0) return '';
+      return `
+        <div class="category-section-block">
+          <div class="category-section-header">
+            <h3>${cat}</h3>
+            <span class="category-count-pill">${catItems.length} items</span>
+          </div>
+          <div class="menu-grid">
+            ${catItems.map(i => buildFoodCardHtml(i)).join('')}
           </div>
         </div>
-      </div>
-    `;
-  }).join('');
+      `;
+    }).join('');
+
+    container.innerHTML = sectionsHtml;
+  } else {
+    container.innerHTML = `<div class="menu-grid">${items.map(i => buildFoodCardHtml(i)).join('')}</div>`;
+  }
+}
+
+async function fetchHeapSortedMenu(filterKey, container, countEl) {
+  const seq = ++heapSortRequestSeq;
+  container.innerHTML = `<div class="loader-spinner">⏳ Sorting menu via C++ Max Heap...</div>`;
+
+  const params = new URLSearchParams({
+    category: state.activeCategory,
+    q: state.searchQuery,
+    veg: state.vegOnly ? '1' : '0',
+    available: state.availOnly ? '1' : '0',
+    price_range: state.priceRange
+  });
+
+  try {
+    const res = await fetch(`${API_BASE}/menu/sorted-high-to-low?${params.toString()}`);
+    const data = await res.json();
+    if (seq !== heapSortRequestSeq || state.sortBy !== 'price-desc') {
+      return;
+    }
+    if (!res.ok || !data.success || !Array.isArray(data.menu)) {
+      const errMsg = (data && data.error) || 'C++ Max Heap sorting failed.';
+      showToast(errMsg, 'error');
+      container.innerHTML = `
+        <div class="empty-state" style="text-align: center; padding: 48px 20px;">
+          <p style="font-size: 32px; margin-bottom: 8px;">⚠️</p>
+          <h3>C++ Max Heap Sorting Unavailable</h3>
+          <p class="field-hint">${errMsg}</p>
+        </div>`;
+      if (countEl) countEl.textContent = '';
+      return;
+    }
+
+    state.heapFilterKey = filterKey;
+    state.heapSortedMenu = data.menu;
+    renderMenuItemsOutput(container, countEl, data.menu, ' • Sorted by C++ Max Heap');
+  } catch (err) {
+    if (seq !== heapSortRequestSeq) return;
+    showToast('Network error calling C++ Max Heap endpoint.', 'error');
+    container.innerHTML = `
+      <div class="empty-state" style="text-align: center; padding: 48px 20px;">
+        <p style="font-size: 32px; margin-bottom: 8px;">⚠️</p>
+        <h3>Could not fetch C++ Max Heap sorted menu</h3>
+        <p class="field-hint">Ensure the backend server and C++ executable are running.</p>
+      </div>`;
+  }
+}
+
+function renderMenu() {
+  const container = document.getElementById('menu-grid');
+  const countEl = document.getElementById('menu-results-count');
+  if (!container) return;
+
+  updateActiveFiltersBar();
+
+  const isFiltered = state.activeCategory !== 'All' || state.searchQuery || state.vegOnly || state.availOnly || state.priceRange !== 'all';
+  const popSec = document.getElementById('popular-section');
+  const recSec = document.getElementById('recently-added-section');
+  if (popSec && state.popularity.length > 0) popSec.classList.toggle('hidden', isFiltered || state.sortBy !== 'default');
+  if (recSec) {
+    if (isFiltered || state.sortBy !== 'default') recSec.classList.add('hidden');
+    else renderRecentlyAddedSection();
+  }
+
+  // Price High -> Low MUST be sorted in C++ via Max Heap (never sorted in JS)
+  if (state.sortBy === 'price-desc') {
+    const filterKey = JSON.stringify([
+      state.menuVersion,
+      state.activeCategory,
+      state.searchQuery,
+      state.vegOnly,
+      state.availOnly,
+      state.priceRange
+    ]);
+    if (state.heapFilterKey === filterKey && Array.isArray(state.heapSortedMenu)) {
+      renderMenuItemsOutput(container, countEl, state.heapSortedMenu, ' • Sorted by C++ Max Heap');
+    } else {
+      fetchHeapSortedMenu(filterKey, container, countEl);
+    }
+    return;
+  }
+
+  let items = [...state.menu];
+
+  if (state.activeCategory !== 'All') {
+    items = items.filter(i => i.category.toLowerCase() === state.activeCategory.toLowerCase());
+  }
+  if (state.searchQuery) {
+    items = items.filter(i => i.food_name.toLowerCase().includes(state.searchQuery) || i.category.toLowerCase().includes(state.searchQuery));
+  }
+  if (state.vegOnly) {
+    items = items.filter(i => i.is_veg);
+  }
+  if (state.availOnly) {
+    items = items.filter(i => i.available);
+  }
+  if (state.priceRange === 'under40') {
+    items = items.filter(i => i.price < 40);
+  } else if (state.priceRange === '40to80') {
+    items = items.filter(i => i.price >= 40 && i.price <= 80);
+  } else if (state.priceRange === 'above80') {
+    items = items.filter(i => i.price > 80);
+  }
+
+  if (state.sortBy === 'price-asc') {
+    items.sort((a, b) => a.price - b.price);
+  } else if (state.sortBy === 'name-asc') {
+    items.sort((a, b) => a.food_name.localeCompare(b.food_name));
+  }
+
+  renderMenuItemsOutput(container, countEl, items);
 }
 
 // SHOPPING CART
@@ -392,6 +735,10 @@ function addToCart(foodId) {
 
   const item = state.menu.find(m => m.food_id === foodId);
   if (!item) return;
+  if (!item.available) {
+    showToast(`${item.food_name} is currently unavailable.`, 'warning');
+    return;
+  }
 
   const prevCount = getCartPlateCount();
   const existing = state.cart.find(c => c.food_id === foodId);
@@ -910,16 +1257,47 @@ function renderPopularity(popData) {
 
 function renderAdminMenuTable() {
   const tbody = document.getElementById('admin-menu-tbody');
-  tbody.innerHTML = state.menu.map(m => {
+  if (!tbody) return;
+
+  const q = (document.getElementById('admin-menu-search')?.value || '').trim().toLowerCase();
+  const catFilter = document.getElementById('admin-menu-cat-filter')?.value || 'All';
+  const availFilter = document.getElementById('admin-menu-avail-filter')?.value || 'all';
+  const vegFilter = document.getElementById('admin-menu-veg-filter')?.value || 'all';
+
+  let rows = [...state.menu];
+  if (q) rows = rows.filter(m => m.food_name.toLowerCase().includes(q) || m.category.toLowerCase().includes(q));
+  if (catFilter !== 'All') rows = rows.filter(m => m.category === catFilter);
+  if (availFilter === 'available') rows = rows.filter(m => m.available);
+  if (availFilter === 'unavailable') rows = rows.filter(m => !m.available);
+  if (vegFilter === 'veg') rows = rows.filter(m => m.is_veg);
+  if (vegFilter === 'nonveg') rows = rows.filter(m => !m.is_veg);
+
+  if (rows.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; padding: 20px;" class="field-hint">No menu items match the selected admin filters.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = rows.map(m => {
     const prepLabel = m.prep_time_mins ? `~${m.prep_time_mins} mins` : '<span class="field-hint">Not Configured</span>';
+    const thumbSrc = m.image_url || 'images/food/default_food.svg';
     return `
     <tr>
       <td><strong>#${m.food_id}</strong></td>
-      <td>${m.food_name}</td>
+      <td><img class="admin-thumb-img" src="${thumbSrc}" alt="${m.food_name}" onerror="this.onerror=null; this.src='images/food/default_food.svg';"></td>
+      <td>
+        <div style="display:flex; align-items:center; gap:6px;">
+          <span class="veg-badge ${m.is_veg ? '' : 'nonveg'}"></span>
+          <span>${m.food_name}</span>
+        </div>
+      </td>
       <td>${m.category}</td>
       <td>₹${m.price.toFixed(2)}</td>
       <td>${prepLabel}</td>
-      <td>${m.available ? '✅ Available' : '❌ Out of Stock'}</td>
+      <td>
+        <button class="btn btn-sm ${m.available ? 'btn-secondary' : 'btn-warning'}" onclick="toggleAdminAvailability(${m.food_id}, ${!m.available})">
+          ${m.available ? '✅ Available' : '❌ Unavailable'}
+        </button>
+      </td>
       <td>
         <button class="btn btn-sm btn-secondary" onclick="openEditMenuModal(${m.food_id})">Edit</button>
         <button class="btn btn-sm btn-danger" onclick="deleteMenuItem(${m.food_id})">Delete</button>
@@ -927,6 +1305,26 @@ function renderAdminMenuTable() {
     </tr>
   `;
   }).join('');
+}
+
+async function toggleAdminAvailability(foodId, nextAvailable) {
+  try {
+    const res = await fetch(`${API_BASE}/menu/toggle-availability`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ food_id: foodId, available: nextAvailable })
+    });
+    const data = await res.json();
+    if (data.success) {
+      showToast(`Item #${foodId} marked ${nextAvailable ? 'Available' : 'Unavailable'}`, 'success');
+      await loadMenu();
+      loadAdminData();
+    } else {
+      showToast(data.error || 'Failed to toggle availability', 'error');
+    }
+  } catch (e) {
+    showToast('Network error updating availability', 'error');
+  }
 }
 
 async function processNextOrder(queueType) {
@@ -972,9 +1370,14 @@ function openAddMenuModal() {
   document.getElementById('menu-modal-title').textContent = 'Add New Food Item';
   document.getElementById('menu-form-id').value = '';
   document.getElementById('menu-form-name').value = '';
-  document.getElementById('menu-form-category').value = 'Snacks';
+  document.getElementById('menu-form-category').value = 'Breakfast';
   document.getElementById('menu-form-price').value = '';
-  document.getElementById('menu-form-prep-time').value = '';
+  const prepInput = document.getElementById('menu-form-prep-time');
+  prepInput.value = '';
+  prepInput.required = true;
+  document.getElementById('prep-required-star').textContent = '*';
+  document.getElementById('menu-form-image-url').value = '';
+  document.getElementById('menu-form-is-veg').checked = true;
   document.getElementById('menu-form-available').checked = true;
   document.getElementById('menu-modal').classList.remove('hidden');
 }
@@ -988,7 +1391,12 @@ function openEditMenuModal(foodId) {
   document.getElementById('menu-form-name').value = item.food_name;
   document.getElementById('menu-form-category').value = item.category;
   document.getElementById('menu-form-price').value = item.price;
-  document.getElementById('menu-form-prep-time').value = item.prep_time_mins ? item.prep_time_mins : '';
+  const prepInput = document.getElementById('menu-form-prep-time');
+  prepInput.value = item.prep_time_mins ? item.prep_time_mins : '';
+  prepInput.required = false;
+  document.getElementById('prep-required-star').textContent = '(optional if seeded)';
+  document.getElementById('menu-form-image-url').value = item.image_url || '';
+  document.getElementById('menu-form-is-veg').checked = item.is_veg !== false;
   document.getElementById('menu-form-available').checked = item.available;
   document.getElementById('menu-modal').classList.remove('hidden');
 }
@@ -1000,17 +1408,54 @@ function closeMenuModal() {
 async function handleMenuFormSubmit(e) {
   e.preventDefault();
   const fid = document.getElementById('menu-form-id').value;
-  const name = document.getElementById('menu-form-name').value;
-  const category = document.getElementById('menu-form-category').value;
+  const name = document.getElementById('menu-form-name').value.trim();
+  const category = document.getElementById('menu-form-category').value.trim();
   const price = parseFloat(document.getElementById('menu-form-price').value);
   const rawPrep = document.getElementById('menu-form-prep-time').value.trim();
-  const prep_time_mins = rawPrep ? parseInt(rawPrep, 10) : null;
+  const image_url = document.getElementById('menu-form-image-url').value.trim();
+  const is_veg = document.getElementById('menu-form-is-veg').checked;
   const available = document.getElementById('menu-form-available').checked;
+
+  if (!name) {
+    showToast('Food name cannot be empty.', 'error');
+    return;
+  }
+  if (!category) {
+    showToast('Category is mandatory.', 'error');
+    return;
+  }
+  if (Number.isNaN(price) || price < 0) {
+    showToast('Price must be valid and non-negative.', 'error');
+    return;
+  }
+
+  let prep_time_mins = null;
+  if (!fid && !rawPrep) {
+    showToast('Preparation time in minutes is mandatory when adding a new item.', 'error');
+    return;
+  }
+  if (rawPrep) {
+    prep_time_mins = parseInt(rawPrep, 10);
+    if (Number.isNaN(prep_time_mins) || prep_time_mins <= 0) {
+      showToast('Preparation time must be a positive number.', 'error');
+      return;
+    }
+  }
+
+  if (image_url) {
+    const lowerUrl = image_url.toLowerCase();
+    const isHttp = lowerUrl.startsWith('http://') || lowerUrl.startsWith('https://');
+    const isLocal = lowerUrl.startsWith('images/') || lowerUrl.startsWith('/images/');
+    if (!isHttp && !isLocal) {
+      showToast('Image URL must start with http://, https://, or images/.', 'error');
+      return;
+    }
+  }
 
   const endpoint = fid ? `${API_BASE}/menu/update` : `${API_BASE}/menu/add`;
   const payload = fid
-    ? { food_id: fid, name, category, price, available, prep_time_mins }
-    : { name, category, price, available, prep_time_mins };
+    ? { food_id: fid, name, category, price, available, prep_time_mins, is_veg, image_url }
+    : { name, category, price, available, prep_time_mins, is_veg, image_url };
 
   try {
     const res = await fetch(endpoint, {

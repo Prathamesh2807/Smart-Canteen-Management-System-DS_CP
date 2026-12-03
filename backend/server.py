@@ -13,11 +13,14 @@ import socketserver
 import subprocess
 import urllib.parse
 
+from menu_catalog import EXISTING_ITEM_DEFAULTS, EXPANDED_MENU_ITEMS
+
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
 FRONTEND_DIR = os.path.join(ROOT_DIR, "frontend")
 ENV_FILE = os.path.join(ROOT_DIR, ".env")
 NAV_BIN = os.path.join(BACKEND_DIR, "nav_cli.exe" if os.name == "nt" else "nav_cli")
+HEAP_BIN = os.path.join(BACKEND_DIR, "menu_heap_cli.exe" if os.name == "nt" else "menu_heap_cli")
 
 
 def load_dotenv(path):
@@ -152,10 +155,16 @@ def ensure_pg_schema():
         category VARCHAR(80) NOT NULL DEFAULT 'General',
         price NUMERIC(10, 2) NOT NULL,
         available INTEGER NOT NULL DEFAULT 1,
-        prep_time_mins INTEGER NULL
+        prep_time_mins INTEGER NULL,
+        is_veg INTEGER NOT NULL DEFAULT 1,
+        image_url TEXT NULL,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
 
     ALTER TABLE menu ADD COLUMN IF NOT EXISTS prep_time_mins INTEGER NULL;
+    ALTER TABLE menu ADD COLUMN IF NOT EXISTS is_veg INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE menu ADD COLUMN IF NOT EXISTS image_url TEXT NULL;
+    ALTER TABLE menu ADD COLUMN IF NOT EXISTS created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP;
 
     CREATE TABLE IF NOT EXISTS orders (
         order_id SERIAL PRIMARY KEY,
@@ -331,6 +340,47 @@ def ensure_pg_schema():
                     cur.execute(
                         "INSERT INTO canteen_settings (setting_key, setting_value) VALUES ('provisional_prep_seeded', '1') ON CONFLICT (setting_key) DO NOTHING"
                     )
+
+                # One-time expanded menu migration: keep existing items, update missing categories/images, insert new items with NULL prep_time_mins
+                cur.execute("SELECT setting_value FROM canteen_settings WHERE setting_key = 'expanded_menu_seeded_v1'")
+                if cur.fetchone() is None:
+                    for fname, (cat, veg, img_url) in EXISTING_ITEM_DEFAULTS.items():
+                        cur.execute(
+                            """
+                            UPDATE menu
+                            SET category = %s,
+                                is_veg = COALESCE(is_veg, %s),
+                                image_url = COALESCE(NULLIF(image_url, ''), %s)
+                            WHERE LOWER(food_name) = LOWER(%s)
+                            """,
+                            (cat, veg, img_url, fname),
+                        )
+
+                    cur.execute("UPDATE menu SET created_at = CURRENT_TIMESTAMP - INTERVAL '1 day'")
+
+                    cur.execute("SELECT LOWER(food_name) FROM menu")
+                    existing_names = {row[0] for row in cur.fetchall()}
+
+                    cur.execute("SELECT COALESCE(MAX(food_id), 0) FROM menu")
+                    next_fid = int(cur.fetchone()[0]) + 1
+
+                    for fname, cat, prc, veg, img_url in EXPANDED_MENU_ITEMS:
+                        if fname.lower() in existing_names:
+                            continue
+                        cur.execute(
+                            """
+                            INSERT INTO menu (food_id, food_name, category, price, available, prep_time_mins, is_veg, image_url, created_at)
+                            VALUES (%s, %s, %s, %s, 1, NULL, %s, %s, CURRENT_TIMESTAMP - INTERVAL '1 day')
+                            """,
+                            (next_fid, fname, cat, prc, veg, img_url),
+                        )
+                        existing_names.add(fname.lower())
+                        next_fid += 1
+
+                    cur.execute("SELECT setval(pg_get_serial_sequence('menu', 'food_id'), COALESCE((SELECT MAX(food_id) FROM menu), 1))")
+                    cur.execute(
+                        "INSERT INTO canteen_settings (setting_key, setting_value) VALUES ('expanded_menu_seeded_v1', '1') ON CONFLICT (setting_key) DO NOTHING"
+                    )
     finally:
         conn.close()
 
@@ -363,6 +413,75 @@ def run_cpp_nav(args):
     return json.loads(output)
 
 
+def ensure_cpp_heap_binary():
+    """Compile menu_heap_cli from C++ Max Heap sources if not present."""
+    if os.path.isfile(HEAP_BIN):
+        return HEAP_BIN
+    src_cli = os.path.join(BACKEND_DIR, "menu_heap_cli.cpp")
+    src_heap = os.path.join(BACKEND_DIR, "data_structures", "MenuPriceHeap.cpp")
+    res = subprocess.run(
+        ["g++", "-std=c++11", src_cli, src_heap, "-o", HEAP_BIN],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res.returncode != 0 or not os.path.isfile(HEAP_BIN):
+        raise RuntimeError(f"Failed to compile C++ Max Heap binary: {res.stderr}")
+    return HEAP_BIN
+
+
+def clean_tsv_field(value):
+    return str(value if value is not None else "").replace("\t", " ").replace("\r", " ").replace("\n", " ")
+
+
+def run_cpp_menu_heap(rows):
+    """Pass menu records via stdin to C++ MenuPriceHeap and return C++-sorted JSON."""
+    heap_bin = ensure_cpp_heap_binary()
+    lines = []
+    for r in rows:
+        avail_int = 1 if int(r.get("available", 1)) == 1 else 0
+        veg_int = 1 if int(r.get("is_veg", 1)) == 1 else 0
+        pt = r.get("prep_time_mins")
+        prep_int = int(pt) if pt not in (None, "", "NULL") and int(pt) > 0 else 0
+        lines.append("\t".join([
+            str(int(r["food_id"])),
+            clean_tsv_field(r.get("food_name", "")),
+            clean_tsv_field(r.get("category", "")),
+            str(float(r["price"])),
+            str(avail_int),
+            str(veg_int),
+            clean_tsv_field(r.get("image_url") or ""),
+            str(prep_int),
+            clean_tsv_field(r.get("created_at") or ""),
+        ]))
+
+    stdin_data = "\n".join(lines) + ("\n" if lines else "")
+    res = subprocess.run([heap_bin], input=stdin_data, capture_output=True, text=True, check=False)
+    output = res.stdout.strip()
+    if res.returncode != 0 or not output:
+        raise RuntimeError(res.stderr.strip() or output or "C++ Max Heap sorting failed")
+    parsed = json.loads(output)
+    if not parsed.get("success"):
+        raise RuntimeError(parsed.get("error") or "C++ Max Heap returned an error")
+    return parsed
+
+
+def format_menu_rows(rows):
+    for r in rows:
+        r["food_id"] = int(r["food_id"])
+        r["price"] = float(r["price"])
+        r["available"] = int(r.get("available", 1)) == 1
+        r["is_veg"] = int(r.get("is_veg", 1)) == 1
+        r["image_url"] = (r.get("image_url") or "").strip() or None
+        pt = r.get("prep_time_mins")
+        if pt in (None, "", "NULL"):
+            r["prep_time_mins"] = None
+        else:
+            pt_int = int(pt)
+            r["prep_time_mins"] = pt_int if pt_int > 0 else None
+    return rows
+
+
 def get_walk_spec_and_buffer():
     """Read configured edge walking times and safety buffer from DB without modifying graph weights."""
     rows = run_query("SELECT edge_key, walk_time_mins FROM campus_walk_times")
@@ -384,6 +503,57 @@ def get_walk_spec_and_buffer():
         except Exception:
             safety_buffer = 2
     return ",".join(pairs), safety_buffer
+
+
+def validate_menu_payload(body, require_prep=False):
+    name = str(body.get("name", "")).strip()
+    category = str(body.get("category", "")).strip()
+    if not name:
+        return None, "Food name cannot be empty."
+    if not category:
+        return None, "Category is mandatory."
+
+    try:
+        price = float(body.get("price"))
+        if price < 0:
+            return None, "Price must be valid and non-negative."
+    except Exception:
+        return None, "Price must be a valid number."
+
+    raw_prep = body.get("prep_time_mins")
+    if raw_prep in (None, "", "NULL"):
+        if require_prep:
+            return None, "Preparation time in minutes is mandatory when adding a new item."
+        prep_time = None
+    else:
+        try:
+            prep_time = int(raw_prep)
+            if prep_time <= 0:
+                return None, "Preparation time must be a positive number."
+        except Exception:
+            return None, "Preparation time must be a positive whole number."
+
+    image_url = str(body.get("image_url") or "").strip()
+    if image_url:
+        lower_url = image_url.lower()
+        is_http = lower_url.startswith("http://") or lower_url.startswith("https://")
+        is_local = lower_url.startswith("images/") or lower_url.startswith("/images/")
+        if not (is_http or is_local):
+            return None, "Image URL must start with http://, https://, or images/."
+        if is_http and not urllib.parse.urlparse(image_url).netloc:
+            return None, "Please provide a valid Image URL."
+    else:
+        image_url = None
+
+    return {
+        "name": name,
+        "category": category,
+        "price": price,
+        "prep_time_mins": prep_time,
+        "image_url": image_url,
+        "available": 1 if body.get("available", True) else 0,
+        "is_veg": 1 if body.get("is_veg", True) else 0,
+    }, None
 
 
 class ReusableThreadingTCPServer(socketserver.ThreadingTCPServer):
@@ -518,19 +688,50 @@ class CanteenApiHandler(http.server.SimpleHTTPRequestHandler):
 
                 elif path == "/api/menu":
                     rows = run_query(
-                        "SELECT food_id, food_name, category, price, available, prep_time_mins FROM menu ORDER BY food_id ASC"
+                        "SELECT food_id, food_name, category, price, available, prep_time_mins, is_veg, image_url, created_at FROM menu ORDER BY food_id ASC"
                     )
-                    for r in rows:
-                        r["food_id"] = int(r["food_id"])
-                        r["price"] = float(r["price"])
-                        r["available"] = int(r.get("available", 1)) == 1
-                        pt = r.get("prep_time_mins")
-                        if pt in (None, "", "NULL"):
-                            r["prep_time_mins"] = None
-                        else:
-                            pt_int = int(pt)
-                            r["prep_time_mins"] = pt_int if pt_int > 0 else None
+                    format_menu_rows(rows)
                     self.send_json_response({"success": True, "menu": rows})
+
+                elif path == "/api/menu/sorted-high-to-low":
+                    query_params = urllib.parse.parse_qs(parsed.query)
+                    cat = query_params.get("category", ["All"])[0].strip()
+                    q = query_params.get("q", [""])[0].strip().lower()
+                    veg_only = query_params.get("veg", ["0"])[0].strip().lower() in ("1", "true")
+                    avail_only = query_params.get("available", ["0"])[0].strip().lower() in ("1", "true")
+                    price_range = query_params.get("price_range", ["all"])[0].strip().lower()
+
+                    rows = run_query(
+                        "SELECT food_id, food_name, category, price, available, prep_time_mins, is_veg, image_url, created_at FROM menu ORDER BY food_id ASC"
+                    )
+
+                    # Apply only active filters in Python (NO sorting here; C++ Max Heap sorts)
+                    filtered = []
+                    for r in rows:
+                        r_cat = str(r.get("category", ""))
+                        r_name = str(r.get("food_name", ""))
+                        r_price = float(r["price"])
+                        r_avail = int(r.get("available", 1)) == 1
+                        r_veg = int(r.get("is_veg", 1)) == 1
+
+                        if cat and cat.lower() != "all" and r_cat.lower() != cat.lower():
+                            continue
+                        if q and q not in r_name.lower() and q not in r_cat.lower():
+                            continue
+                        if veg_only and not r_veg:
+                            continue
+                        if avail_only and not r_avail:
+                            continue
+                        if price_range == "under40" and not (r_price < 40):
+                            continue
+                        if price_range == "40to80" and not (40 <= r_price <= 80):
+                            continue
+                        if price_range == "above80" and not (r_price > 80):
+                            continue
+                        filtered.append(r)
+
+                    cpp_sorted = run_cpp_menu_heap(filtered)
+                    self.send_json_response(cpp_sorted)
 
                 elif path == "/api/navigation/route":
                     query_params = urllib.parse.parse_qs(parsed.query)
@@ -1063,20 +1264,30 @@ class CanteenApiHandler(http.server.SimpleHTTPRequestHandler):
                 self.send_json_response({"success": True, "message": "Walking times and safety buffer saved."})
 
             elif path == "/api/menu/add":
-                raw_name = body.get("name", "").strip()
-                raw_cat = body.get("category", "General").strip()
-                price = float(body.get("price", 0))
-                avail = 1 if body.get("available", True) else 0
-                raw_prep = body.get("prep_time_mins")
-                prep_time = int(raw_prep) if raw_prep not in (None, "", "NULL") and int(raw_prep) > 0 else None
+                cleaned, err = validate_menu_payload(body, require_prep=True)
+                if err:
+                    self.send_json_response({"success": False, "error": err}, 400)
+                    return
 
                 max_id_row = run_query("SELECT COALESCE(MAX(food_id), 0) + 1 AS next_id FROM menu")
                 next_id = int(max_id_row[0]["next_id"]) if max_id_row else 1
 
                 if USE_POSTGRES:
                     run_pg_query(
-                        "INSERT INTO menu (food_id, food_name, category, price, available, prep_time_mins) VALUES (%s, %s, %s, %s, %s, %s)",
-                        params=(next_id, raw_name, raw_cat, price, avail, prep_time),
+                        """
+                        INSERT INTO menu (food_id, food_name, category, price, available, prep_time_mins, is_veg, image_url, created_at)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
+                        """,
+                        params=(
+                            next_id,
+                            cleaned["name"],
+                            cleaned["category"],
+                            cleaned["price"],
+                            cleaned["available"],
+                            cleaned["prep_time_mins"],
+                            cleaned["is_veg"],
+                            cleaned["image_url"],
+                        ),
                         fetch=False,
                     )
                     run_pg_query(
@@ -1084,34 +1295,59 @@ class CanteenApiHandler(http.server.SimpleHTTPRequestHandler):
                         fetch=False,
                     )
                 else:
-                    name = raw_name.replace("'", "''")
-                    cat = raw_cat.replace("'", "''")
-                    prep_sql = str(prep_time) if prep_time is not None else "NULL"
+                    name = cleaned["name"].replace("'", "''")
+                    cat = cleaned["category"].replace("'", "''")
+                    prep_sql = str(cleaned["prep_time_mins"]) if cleaned["prep_time_mins"] is not None else "NULL"
+                    img_sql = "'" + cleaned["image_url"].replace("'", "''") + "'" if cleaned["image_url"] else "NULL"
                     run_mysql_query(
-                        f"INSERT INTO menu (food_id, food_name, category, price, available, prep_time_mins) VALUES ({next_id}, '{name}', '{cat}', {price}, {avail}, {prep_sql})",
+                        f"INSERT INTO menu (food_id, food_name, category, price, available, prep_time_mins, is_veg, image_url) VALUES ({next_id}, '{name}', '{cat}', {cleaned['price']}, {cleaned['available']}, {prep_sql}, {cleaned['is_veg']}, {img_sql})",
                         fetch=False,
                     )
                 self.send_json_response({"success": True, "message": f"Item added successfully with ID #{next_id}"})
 
             elif path == "/api/menu/update":
                 fid = int(body.get("food_id"))
-                raw_name = body.get("name", "").strip()
-                raw_cat = body.get("category", "General").strip()
-                price = float(body.get("price", 0))
-                avail = 1 if body.get("available", True) else 0
-                raw_prep = body.get("prep_time_mins")
-                prep_time = int(raw_prep) if raw_prep not in (None, "", "NULL") and int(raw_prep) > 0 else None
+                cleaned, err = validate_menu_payload(body, require_prep=False)
+                if err:
+                    self.send_json_response({"success": False, "error": err}, 400)
+                    return
 
-                name = raw_name.replace("'", "''")
-                cat = raw_cat.replace("'", "''")
-                prep_sql = str(prep_time) if prep_time is not None else "NULL"
+                name = cleaned["name"].replace("'", "''")
+                cat = cleaned["category"].replace("'", "''")
+                prep_sql = str(cleaned["prep_time_mins"]) if cleaned["prep_time_mins"] is not None else "NULL"
+                img_sql = "'" + cleaned["image_url"].replace("'", "''") + "'" if cleaned["image_url"] else "NULL"
                 run_query(
-                    "UPDATE menu SET food_name = %s, category = %s, price = %s, available = %s, prep_time_mins = %s WHERE food_id = %s",
-                    f"UPDATE menu SET food_name = '{name}', category = '{cat}', price = {price}, available = {avail}, prep_time_mins = {prep_sql} WHERE food_id = {fid}",
-                    params=(raw_name, raw_cat, price, avail, prep_time, fid),
+                    """
+                    UPDATE menu
+                    SET food_name = %s, category = %s, price = %s, available = %s,
+                        prep_time_mins = %s, is_veg = %s, image_url = %s
+                    WHERE food_id = %s
+                    """,
+                    f"UPDATE menu SET food_name = '{name}', category = '{cat}', price = {cleaned['price']}, available = {cleaned['available']}, prep_time_mins = {prep_sql}, is_veg = {cleaned['is_veg']}, image_url = {img_sql} WHERE food_id = {fid}",
+                    params=(
+                        cleaned["name"],
+                        cleaned["category"],
+                        cleaned["price"],
+                        cleaned["available"],
+                        cleaned["prep_time_mins"],
+                        cleaned["is_veg"],
+                        cleaned["image_url"],
+                        fid,
+                    ),
                     fetch=False,
                 )
                 self.send_json_response({"success": True, "message": "Item updated successfully"})
+
+            elif path == "/api/menu/toggle-availability":
+                fid = int(body.get("food_id"))
+                avail = 1 if body.get("available", True) else 0
+                run_query(
+                    "UPDATE menu SET available = %s WHERE food_id = %s",
+                    f"UPDATE menu SET available = {avail} WHERE food_id = {fid}",
+                    params=(avail, fid),
+                    fetch=False,
+                )
+                self.send_json_response({"success": True, "food_id": fid, "available": avail == 1})
 
             elif path == "/api/menu/delete":
                 fid = int(body.get("food_id"))

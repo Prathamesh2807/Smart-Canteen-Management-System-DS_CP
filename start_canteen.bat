@@ -13,6 +13,12 @@ if %ERRORLEVEL% neq 0 (
     exit /b %ERRORLEVEL%
 )
 g++ -std=c++11 nav_cli.cpp data_structures/CampusGraph.cpp data_structures/OrderPrepCalculator.cpp -o nav_cli.exe
+if %ERRORLEVEL% neq 0 (
+    echo [ERROR] C++ compilation failed!
+    pause
+    exit /b %ERRORLEVEL%
+)
+g++ -std=c++11 menu_heap_cli.cpp data_structures/MenuPriceHeap.cpp -o menu_heap_cli.exe
 
 if %ERRORLEVEL% neq 0 (
     echo [ERROR] C++ compilation failed!

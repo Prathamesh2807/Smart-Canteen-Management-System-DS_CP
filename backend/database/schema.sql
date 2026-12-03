@@ -36,6 +36,9 @@ CREATE TABLE IF NOT EXISTS menu (
   price DECIMAL(10, 2) NOT NULL,
   available TINYINT(1) NOT NULL DEFAULT 1,
   prep_time_mins INT NULL DEFAULT NULL,
+  is_veg TINYINT(1) NOT NULL DEFAULT 1,
+  image_url VARCHAR(500) NULL DEFAULT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (food_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -118,20 +121,20 @@ INSERT IGNORE INTO users (user_id, name, email, password, role) VALUES
   (2, 'Canteen Admin', 'admin@canteen.com', 'admin123', 'admin'),
   (3, 'Prof. Kulkarni', 'faculty@vit.edu', 'faculty123', 'faculty');
 
--- Sample Menu Catalog across all 7 UI categories (with initial provisional prep times)
-INSERT IGNORE INTO menu (food_id, food_name, category, price, available, prep_time_mins) VALUES
-  (1, 'Vada Pav', 'Snacks', 20.00, 1, 3),
-  (2, 'Samosa Plate', 'Snacks', 30.00, 1, 3),
-  (3, 'Misal Pav', 'Breakfast', 55.00, 1, 6),
-  (4, 'Poha', 'Breakfast', 25.00, 1, 4),
-  (5, 'Masala Dosa', 'South Indian', 60.00, 1, 8),
-  (6, 'Idli Sambar', 'South Indian', 40.00, 1, 4),
-  (7, 'Veg Cheese Sandwich', 'Fast Food', 50.00, 1, 6),
-  (8, 'Schezwan Fried Rice', 'Meals', 85.00, 1, 10),
-  (9, 'Veg Mini Thali', 'Meals', 100.00, 1, 9),
-  (10, 'Paneer Tikka Roll', 'Rolls', 75.00, 1, 8),
-  (11, 'Cold Coffee', 'Beverages', 45.00, 1, 3),
-  (12, 'Masala Chai', 'Beverages', 15.00, 1, 3);
+-- Sample Menu Catalog across UI categories (with initial provisional prep times)
+INSERT IGNORE INTO menu (food_id, food_name, category, price, available, prep_time_mins, is_veg, image_url) VALUES
+  (1, 'Vada Pav', 'Maharashtrian Snacks', 20.00, 1, 3, 1, 'images/food/vada_pav.jpg'),
+  (2, 'Samosa Plate', 'Maharashtrian Snacks', 30.00, 1, 3, 1, 'images/food/samosa.jpg'),
+  (3, 'Misal Pav', 'Breakfast', 55.00, 1, 6, 1, 'images/food/misal_pav.jpg'),
+  (4, 'Poha', 'Breakfast', 25.00, 1, 4, 1, 'images/food/poha.jpg'),
+  (5, 'Masala Dosa', 'South Indian', 60.00, 1, 8, 1, 'images/food/masala_dosa.jpg'),
+  (6, 'Idli Sambar', 'South Indian', 40.00, 1, 4, 1, 'images/food/idli_sambar.jpg'),
+  (7, 'Veg Cheese Sandwich', 'Sandwiches & Burgers', 50.00, 1, 6, 1, 'images/food/sandwich.jpg'),
+  (8, 'Schezwan Fried Rice', 'Chinese', 85.00, 1, 10, 1, 'images/food/fried_rice.jpg'),
+  (9, 'Veg Mini Thali', 'Meals & Thalis', 100.00, 1, 9, 1, 'images/food/veg_thali.jpg'),
+  (10, 'Paneer Tikka Roll', 'Rolls & Frankie', 75.00, 1, 8, 1, 'images/food/frankie_roll.jpg'),
+  (11, 'Cold Coffee', 'Beverages', 45.00, 1, 3, 1, 'images/food/cold_coffee_shakes.jpg'),
+  (12, 'Masala Chai', 'Beverages', 15.00, 1, 3, 1, 'images/food/chai_coffee.jpg');
 
 -- Confirmed 10 campus edges (walking times start NULL until configured by Admin)
 INSERT IGNORE INTO campus_walk_times (edge_key, from_node, to_node, graph_weight, walk_time_mins) VALUES
