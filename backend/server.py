@@ -1,39 +1,96 @@
 """
 Lightweight REST API and Static File Server for Smart Canteen Management System.
-Bridges HTML/CSS/JS frontend directly to MySQL Database & C++ Data Structures.
-Zero external pip dependencies required - runs natively on standard Python 3.
+Supports PostgreSQL (via DATABASE_URL on Antideploy / local .env) and local MySQL fallback.
 """
 
-import http.server
-import socketserver
-import json
-import subprocess
-import os
-import urllib.parse
 from datetime import datetime
+from decimal import Decimal
+import http.server
+import json
+import os
+import socketserver
+import subprocess
+import urllib.parse
 
-PORT = 8000
-MYSQL_BIN = r"C:\Program Files\MySQL\MySQL Server 8.0\bin\mysql.exe"
-DB_USER = "root"
+ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+FRONTEND_DIR = os.path.join(ROOT_DIR, "frontend")
+ENV_FILE = os.path.join(ROOT_DIR, ".env")
+
+
+def load_dotenv(path):
+    """Load key=value pairs from .env without overriding existing environment variables."""
+    if not os.path.isfile(path):
+        return
+    with open(path, "r", encoding="utf-8") as fh:
+        for raw_line in fh:
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            val = val.strip()
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+                val = val[1:-1]
+            if key:
+                os.environ.setdefault(key, val)
+
+
+load_dotenv(ENV_FILE)
+
+PORT = int(os.environ.get("PORT", 8000))
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
+MYSQL_BIN = os.environ.get("MYSQL_BIN", r"C:\Program Files\MySQL\MySQL Server 8.0\bin\mysql.exe")
+DB_USER = os.environ.get("MYSQL_USER", "root")
 DB_PASS = os.environ.get("CANTEEN_DB_PASSWORD")
-DB_NAME = "smart_canteen"
-FRONTEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "frontend"))
+DB_NAME = os.environ.get("MYSQL_DATABASE", "smart_canteen")
+USE_POSTGRES = bool(DATABASE_URL)
+
+if USE_POSTGRES:
+    import psycopg2
+    import psycopg2.extras
+
+
+def serialize_value(val):
+    if isinstance(val, Decimal):
+        return float(val)
+    if isinstance(val, datetime):
+        return val.strftime("%Y-%m-%d %H:%M:%S")
+    return val
+
+
+def run_pg_query(query, params=None, fetch=True):
+    """Execute a parameterized query against PostgreSQL and return rows as dicts."""
+    conn = psycopg2.connect(DATABASE_URL)
+    try:
+        with conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                cur.execute(query, params)
+                if not fetch or cur.description is None:
+                    return []
+                rows = []
+                for row in cur.fetchall():
+                    rows.append({k: serialize_value(v) for k, v in dict(row).items()})
+                return rows
+    finally:
+        conn.close()
+
 
 def run_mysql_query(query, fetch=True):
-    """Executes a SQL query against the MySQL Server using batch mode and returns results."""
+    """Execute a SQL query against local MySQL Server using batch mode."""
     if DB_PASS is None:
-        raise RuntimeError("Set the CANTEEN_DB_PASSWORD environment variable to connect to MySQL")
+        raise RuntimeError("Set DATABASE_URL (Postgres) or CANTEEN_DB_PASSWORD (MySQL)")
 
     sql = f"USE {DB_NAME};\n{query};\n"
     cmd = [MYSQL_BIN, "-u", DB_USER, f"-p{DB_PASS}", "--batch", "--raw", "--default-character-set=utf8mb4"]
-    
-    res = subprocess.run(cmd, input=sql, capture_output=True, text=True, check=False)
 
-    # Filter out standard MySQL insecure password warning from stderr
-    filtered_stderr = "\n".join([line for line in res.stderr.splitlines() if "Using a password on the command line interface can be insecure" not in line]).strip()
+    res = subprocess.run(cmd, input=sql, capture_output=True, text=True, check=False)
+    filtered_stderr = "\n".join(
+        line for line in res.stderr.splitlines()
+        if "Using a password on the command line interface can be insecure" not in line
+    ).strip()
 
     if res.returncode != 0:
-        raise Exception(f"MySQL Error: {filtered_stderr}")
+        raise RuntimeError(f"MySQL Error: {filtered_stderr}")
 
     if not fetch:
         return []
@@ -42,54 +99,251 @@ def run_mysql_query(query, fetch=True):
     if not lines:
         return []
 
-    # First line is headers in batch mode
     headers = lines[0].split("\t")
     rows = []
     for line in lines[1:]:
         if not line:
             continue
         parts = line.split("\t")
-        row = {}
-        for i, h in enumerate(headers):
-            row[h] = parts[i] if i < len(parts) else ""
-        rows.append(row)
+        rows.append({h: (parts[i] if i < len(parts) else "") for i, h in enumerate(headers)})
     return rows
+
+
+def run_query(pg_sql, mysql_sql=None, params=None, fetch=True):
+    if USE_POSTGRES:
+        return run_pg_query(pg_sql, params=params, fetch=fetch)
+    return run_mysql_query(mysql_sql if mysql_sql is not None else pg_sql, fetch=fetch)
+
+
+def ensure_pg_schema():
+    """Create PostgreSQL tables if missing and seed demo records on first boot."""
+    if not USE_POSTGRES:
+        return
+
+    ddl = """
+    CREATE TABLE IF NOT EXISTS users (
+        user_id SERIAL PRIMARY KEY,
+        name VARCHAR(100) NOT NULL,
+        email VARCHAR(150) NOT NULL UNIQUE,
+        password VARCHAR(255) NOT NULL,
+        role VARCHAR(20) NOT NULL DEFAULT 'student',
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS menu (
+        food_id SERIAL PRIMARY KEY,
+        food_name VARCHAR(150) NOT NULL,
+        category VARCHAR(80) NOT NULL DEFAULT 'General',
+        price NUMERIC(10, 2) NOT NULL,
+        available INTEGER NOT NULL DEFAULT 1
+    );
+
+    CREATE TABLE IF NOT EXISTS orders (
+        order_id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+        order_type VARCHAR(100) NOT NULL DEFAULT 'Meal',
+        priority INTEGER NOT NULL DEFAULT 0,
+        status VARCHAR(30) NOT NULL DEFAULT 'pending',
+        payment_method VARCHAR(50) NOT NULL DEFAULT 'Cash',
+        payment_status VARCHAR(50) NOT NULL DEFAULT 'Pending',
+        total_price NUMERIC(10, 2) NOT NULL DEFAULT 0.00,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS order_items (
+        item_id SERIAL PRIMARY KEY,
+        order_id INTEGER NOT NULL REFERENCES orders(order_id) ON DELETE CASCADE,
+        item_name VARCHAR(150) NOT NULL,
+        quantity INTEGER NOT NULL DEFAULT 1,
+        price NUMERIC(10, 2) NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS food_popularity (
+        food_name VARCHAR(150) PRIMARY KEY,
+        order_count INTEGER NOT NULL DEFAULT 0
+    );
+    """
+
+    conn = psycopg2.connect(DATABASE_URL)
+    try:
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute(ddl)
+
+                cur.execute("SELECT COUNT(*) FROM users")
+                if cur.fetchone()[0] == 0:
+                    cur.execute(
+                        """
+                        INSERT INTO users (user_id, name, email, password, role) VALUES
+                            (1, 'Prathamesh', 'prathamesh@vit.edu', 'pass123', 'student'),
+                            (2, 'Canteen Admin', 'admin@canteen.com', 'admin123', 'admin'),
+                            (3, 'Prof. Kulkarni', 'faculty@vit.edu', 'faculty123', 'faculty')
+                        ON CONFLICT DO NOTHING
+                        """
+                    )
+                    cur.execute("SELECT setval(pg_get_serial_sequence('users', 'user_id'), COALESCE((SELECT MAX(user_id) FROM users), 1))")
+
+                cur.execute("SELECT COUNT(*) FROM menu")
+                if cur.fetchone()[0] == 0:
+                    cur.execute(
+                        """
+                        INSERT INTO menu (food_id, food_name, category, price, available) VALUES
+                            (1, 'Vada Pav', 'Snacks', 20.00, 1),
+                            (2, 'Samosa Plate', 'Snacks', 30.00, 1),
+                            (3, 'Misal Pav', 'Breakfast', 55.00, 1),
+                            (4, 'Poha', 'Breakfast', 25.00, 1),
+                            (5, 'Masala Dosa', 'South Indian', 60.00, 1),
+                            (6, 'Idli Sambar', 'South Indian', 40.00, 1),
+                            (7, 'Veg Cheese Sandwich', 'Fast Food', 50.00, 1),
+                            (8, 'Schezwan Fried Rice', 'Meals', 85.00, 1),
+                            (9, 'Veg Mini Thali', 'Meals', 100.00, 1),
+                            (10, 'Paneer Tikka Roll', 'Rolls', 75.00, 1),
+                            (11, 'Cold Coffee', 'Beverages', 45.00, 1),
+                            (12, 'Masala Chai', 'Beverages', 15.00, 1)
+                        ON CONFLICT DO NOTHING
+                        """
+                    )
+                    cur.execute("SELECT setval(pg_get_serial_sequence('menu', 'food_id'), COALESCE((SELECT MAX(food_id) FROM menu), 1))")
+
+                cur.execute("SELECT COUNT(*) FROM food_popularity")
+                if cur.fetchone()[0] == 0:
+                    cur.execute(
+                        """
+                        INSERT INTO food_popularity (food_name, order_count) VALUES
+                            ('Vada Pav', 18),
+                            ('Masala Dosa', 14),
+                            ('Misal Pav', 12),
+                            ('Cold Coffee', 11),
+                            ('Paneer Tikka Roll', 8),
+                            ('Masala Chai', 15)
+                        ON CONFLICT DO NOTHING
+                        """
+                    )
+
+                cur.execute("SELECT COUNT(*) FROM orders")
+                if cur.fetchone()[0] == 0:
+                    cur.execute(
+                        """
+                        INSERT INTO orders (order_id, user_id, order_type, priority, status, payment_method, payment_status, total_price) VALUES
+                            (1, 1, 'Vada Pav x2, Masala ', 0, 'completed', 'Online / UPI', 'Paid', 55.00),
+                            (2, 1, 'Misal Pav x1', 0, 'pending', 'Cash', 'Pending', 55.00),
+                            (3, 3, 'Masala Dosa x1, Cold', 3, 'pending', 'Online / UPI', 'Pending', 105.00)
+                        ON CONFLICT DO NOTHING
+                        """
+                    )
+                    cur.execute(
+                        """
+                        INSERT INTO order_items (item_id, order_id, item_name, quantity, price) VALUES
+                            (1, 1, 'Vada Pav', 2, 20.00),
+                            (2, 1, 'Masala Chai', 1, 15.00),
+                            (3, 2, 'Misal Pav', 1, 55.00),
+                            (4, 3, 'Masala Dosa', 1, 60.00),
+                            (5, 3, 'Cold Coffee', 1, 45.00)
+                        ON CONFLICT DO NOTHING
+                        """
+                    )
+                    cur.execute("SELECT setval(pg_get_serial_sequence('orders', 'order_id'), COALESCE((SELECT MAX(order_id) FROM orders), 1))")
+                    cur.execute("SELECT setval(pg_get_serial_sequence('order_items', 'item_id'), COALESCE((SELECT MAX(item_id) FROM order_items), 1))")
+    finally:
+        conn.close()
+
+
+class ReusableThreadingTCPServer(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
 
 class CanteenApiHandler(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=FRONTEND_DIR, **kwargs)
 
+    def _allowed_origin(self):
+        origin = self.headers.get("Origin", "").strip()
+        if not origin:
+            return None
+        app_url = os.environ.get("APP_URL", "").rstrip("/")
+        allowed = {
+            f"http://localhost:{PORT}",
+            f"http://127.0.0.1:{PORT}",
+        }
+        if app_url:
+            allowed.add(app_url)
+        if origin in allowed:
+            return origin
+        return None
+
+    def end_headers(self):
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        allowed_origin = self._allowed_origin()
+        if allowed_origin:
+            self.send_header("Access-Control-Allow-Origin", allowed_origin)
+            self.send_header("Vary", "Origin")
+        super().end_headers()
+
     def send_json_response(self, data, status_code=200):
         body = json.dumps(data).encode("utf-8")
         self.send_response(status_code)
         self.send_header("Content-Type", "application/json")
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
     def do_OPTIONS(self):
-        self.send_response(200)
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_response(204)
         self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.end_headers()
+
+    def _hydrate_order_items(self, orders):
+        for o in orders:
+            o["order_id"] = int(o["order_id"])
+            o["user_id"] = int(o["user_id"])
+            o["priority"] = int(o["priority"])
+            o["total_price"] = float(o["total_price"])
+            o["payment_method"] = o.get("payment_method") or "Cash"
+            o["payment_status"] = o.get("payment_status") or "Pending"
+
+            items = run_query(
+                "SELECT item_id, item_name, quantity, price FROM order_items WHERE order_id = %s ORDER BY item_id ASC",
+                f"SELECT item_id, item_name, quantity, price FROM order_items WHERE order_id = {o['order_id']}",
+                params=(o["order_id"],),
+            )
+            for item in items:
+                item["item_id"] = int(item["item_id"])
+                item["quantity"] = int(item["quantity"])
+                item["price"] = float(item["price"])
+            o["items"] = items
+        return orders
 
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
 
+        # Reject dotfiles or hidden path segments
+        if any(part.startswith(".") for part in path.split("/") if part):
+            self.send_json_response({"success": False, "error": "Forbidden"}, 403)
+            return
+
+        if path == "/health":
+            self.send_json_response({"success": True, "status": "ok"})
+            return
+
         if path.startswith("/api/"):
             try:
                 if path == "/api/health":
-                    rows = run_mysql_query("SELECT 1 AS status")
-                    self.send_json_response({"success": True, "database": "connected", "data": rows})
-                
+                    rows = run_query("SELECT 1 AS status")
+                    self.send_json_response({
+                        "success": True,
+                        "database": "connected",
+                        "engine": "postgres" if USE_POSTGRES else "mysql",
+                        "data": rows,
+                    })
+
                 elif path == "/api/menu":
-                    rows = run_mysql_query("SELECT food_id, food_name, category, price, available FROM menu ORDER BY food_id ASC")
-                    # Format types
+                    rows = run_query(
+                        "SELECT food_id, food_name, category, price, available FROM menu ORDER BY food_id ASC"
+                    )
                     for r in rows:
                         r["food_id"] = int(r["food_id"])
                         r["price"] = float(r["price"])
@@ -99,91 +353,75 @@ class CanteenApiHandler(http.server.SimpleHTTPRequestHandler):
                 elif path == "/api/orders":
                     query_params = urllib.parse.parse_qs(parsed.query)
                     user_id = query_params.get("user_id", [None])[0]
-                    
-                    if user_id:
-                        sql = f"""
-                        SELECT o.order_id, o.user_id, u.name as student_name, o.order_type, o.priority, o.status, 
-                               o.payment_method, o.payment_status, o.total_price, o.created_at
-                        FROM orders o
-                        LEFT JOIN users u ON o.user_id = u.user_id
-                        WHERE o.user_id = {int(user_id)}
-                        ORDER BY o.order_id DESC
-                        """
-                    else:
-                        sql = """
-                        SELECT o.order_id, o.user_id, u.name as student_name, o.order_type, o.priority, o.status, 
-                               o.payment_method, o.payment_status, o.total_price, o.created_at
-                        FROM orders o
-                        LEFT JOIN users u ON o.user_id = u.user_id
-                        ORDER BY o.order_id DESC
-                        """
-                    orders = run_mysql_query(sql)
-                    
-                    # Fetch items for each order
-                    for o in orders:
-                        o["order_id"] = int(o["order_id"])
-                        o["user_id"] = int(o["user_id"])
-                        o["priority"] = int(o["priority"])
-                        o["total_price"] = float(o["total_price"])
-                        o["payment_method"] = o.get("payment_method", "Cash")
-                        o["payment_status"] = o.get("payment_status", "Pending")
-                        
-                        items = run_mysql_query(f"SELECT item_id, item_name, quantity, price FROM order_items WHERE order_id = {o['order_id']}")
-                        for item in items:
-                            item["item_id"] = int(item["item_id"])
-                            item["quantity"] = int(item["quantity"])
-                            item["price"] = float(item["price"])
-                        o["items"] = items
 
+                    if user_id:
+                        uid = int(user_id)
+                        orders = run_query(
+                            """
+                            SELECT o.order_id, o.user_id, u.name AS student_name, o.order_type, o.priority, o.status,
+                                   o.payment_method, o.payment_status, o.total_price, o.created_at
+                            FROM orders o
+                            LEFT JOIN users u ON o.user_id = u.user_id
+                            WHERE o.user_id = %s
+                            ORDER BY o.order_id DESC
+                            """,
+                            f"""
+                            SELECT o.order_id, o.user_id, u.name as student_name, o.order_type, o.priority, o.status,
+                                   o.payment_method, o.payment_status, o.total_price, o.created_at
+                            FROM orders o
+                            LEFT JOIN users u ON o.user_id = u.user_id
+                            WHERE o.user_id = {uid}
+                            ORDER BY o.order_id DESC
+                            """,
+                            params=(uid,),
+                        )
+                    else:
+                        orders = run_query(
+                            """
+                            SELECT o.order_id, o.user_id, u.name AS student_name, o.order_type, o.priority, o.status,
+                                   o.payment_method, o.payment_status, o.total_price, o.created_at
+                            FROM orders o
+                            LEFT JOIN users u ON o.user_id = u.user_id
+                            ORDER BY o.order_id DESC
+                            """
+                        )
+
+                    self._hydrate_order_items(orders)
                     self.send_json_response({"success": True, "orders": orders})
 
                 elif path == "/api/queues":
-                    # Get pending orders split by normal and priority
-                    sql = """
-                    SELECT o.order_id, o.user_id, u.name as student_name, o.order_type, o.priority, o.status, 
-                           o.payment_method, o.payment_status, o.total_price, o.created_at
-                    FROM orders o
-                    LEFT JOIN users u ON o.user_id = u.user_id
-                    WHERE o.status = 'pending'
-                    ORDER BY o.order_id ASC
-                    """
-                    pending = run_mysql_query(sql)
+                    pending = run_query(
+                        """
+                        SELECT o.order_id, o.user_id, u.name AS student_name, o.order_type, o.priority, o.status,
+                               o.payment_method, o.payment_status, o.total_price, o.created_at
+                        FROM orders o
+                        LEFT JOIN users u ON o.user_id = u.user_id
+                        WHERE o.status = 'pending'
+                        ORDER BY o.order_id ASC
+                        """
+                    )
+                    self._hydrate_order_items(pending)
                     normal = []
                     priority = []
                     for o in pending:
-                        o["order_id"] = int(o["order_id"])
-                        o["user_id"] = int(o["user_id"])
-                        o["priority"] = int(o["priority"])
-                        o["total_price"] = float(o["total_price"])
-                        o["payment_method"] = o.get("payment_method", "Cash")
-                        o["payment_status"] = o.get("payment_status", "Pending")
-                        items = run_mysql_query(f"SELECT item_id, item_name, quantity, price FROM order_items WHERE order_id = {o['order_id']}")
-                        for item in items:
-                            item["item_id"] = int(item["item_id"])
-                            item["quantity"] = int(item["quantity"])
-                            item["price"] = float(item["price"])
-                        o["items"] = items
-                        
                         if o["priority"] > 0:
                             priority.append(o)
                         else:
                             normal.append(o)
-                    
-                    # Sort priority queue by priority descending (higher first), then order_id ascending (FIFO)
-                    priority.sort(key=lambda x: (-x["priority"], x["order_id"]))
 
+                    priority.sort(key=lambda x: (-x["priority"], x["order_id"]))
                     self.send_json_response({"success": True, "normal_queue": normal, "priority_queue": priority})
 
                 elif path == "/api/popularity":
-                    rows = run_mysql_query("SELECT food_name, order_count FROM food_popularity ORDER BY order_count DESC")
+                    rows = run_query("SELECT food_name, order_count FROM food_popularity ORDER BY order_count DESC")
                     for r in rows:
                         r["order_count"] = int(r["order_count"])
                     self.send_json_response({"success": True, "popularity": rows})
 
                 else:
                     self.send_json_response({"success": False, "error": "Not Found"}, 404)
-            except Exception as e:
-                self.send_json_response({"success": False, "error": str(e)}, 500)
+            except Exception as exc:
+                self.send_json_response({"success": False, "error": str(exc)}, 500)
         else:
             super().do_GET()
 
@@ -201,8 +439,11 @@ class CanteenApiHandler(http.server.SimpleHTTPRequestHandler):
             if path == "/api/auth/login":
                 email = body.get("email", "").strip()
                 password = body.get("password", "").strip()
-                sql = f"SELECT user_id, name, email, role FROM users WHERE email = '{email}' AND password = '{password}' LIMIT 1"
-                rows = run_mysql_query(sql)
+                rows = run_query(
+                    "SELECT user_id, name, email, role FROM users WHERE email = %s AND password = %s LIMIT 1",
+                    f"SELECT user_id, name, email, role FROM users WHERE email = '{email.replace(chr(39), chr(39)*2)}' AND password = '{password.replace(chr(39), chr(39)*2)}' LIMIT 1",
+                    params=(email, password),
+                )
                 if rows:
                     user = rows[0]
                     user["user_id"] = int(user["user_id"])
@@ -220,21 +461,36 @@ class CanteenApiHandler(http.server.SimpleHTTPRequestHandler):
                     self.send_json_response({"success": False, "error": "Name, email and password are required"}, 400)
                     return
 
-                if role not in ["student", "faculty"]:
+                if role not in ("student", "faculty"):
                     role = "student"
-
-                # Check if email already exists
-                existing = run_mysql_query(f"SELECT user_id FROM users WHERE email = '{email}' LIMIT 1")
-                if existing:
-                    self.send_json_response({"success": False, "error": "An account with this email already exists"}, 400)
-                    return
 
                 clean_name = name.replace("'", "''")
                 clean_email = email.replace("'", "''")
                 clean_pass = password.replace("'", "''")
 
-                run_mysql_query(f"INSERT INTO users (name, email, password, role) VALUES ('{clean_name}', '{clean_email}', '{clean_pass}', '{role}')", fetch=False)
-                new_user_rows = run_mysql_query(f"SELECT user_id, name, email, role FROM users WHERE email = '{clean_email}' LIMIT 1")
+                existing = run_query(
+                    "SELECT user_id FROM users WHERE email = %s LIMIT 1",
+                    f"SELECT user_id FROM users WHERE email = '{clean_email}' LIMIT 1",
+                    params=(email,),
+                )
+                if existing:
+                    self.send_json_response({"success": False, "error": "An account with this email already exists"}, 400)
+                    return
+
+                if USE_POSTGRES:
+                    new_user_rows = run_pg_query(
+                        "INSERT INTO users (name, email, password, role) VALUES (%s, %s, %s, %s) RETURNING user_id, name, email, role",
+                        params=(name, email, password, role),
+                    )
+                else:
+                    run_mysql_query(
+                        f"INSERT INTO users (name, email, password, role) VALUES ('{clean_name}', '{clean_email}', '{clean_pass}', '{role}')",
+                        fetch=False,
+                    )
+                    new_user_rows = run_mysql_query(
+                        f"SELECT user_id, name, email, role FROM users WHERE email = '{clean_email}' LIMIT 1"
+                    )
+
                 if new_user_rows:
                     user = new_user_rows[0]
                     user["user_id"] = int(user["user_id"])
@@ -246,72 +502,102 @@ class CanteenApiHandler(http.server.SimpleHTTPRequestHandler):
                 user_id = int(body.get("user_id", 1))
                 requested_priority = int(body.get("priority", 0))
                 items = body.get("items", [])
-                
+
                 if not items:
                     self.send_json_response({"success": False, "error": "No items in order"}, 400)
                     return
 
-                # Server-Side Role Enforcement: Query role of user from MySQL
-                user_rows = run_mysql_query(f"SELECT role FROM users WHERE user_id = {user_id} LIMIT 1")
+                user_rows = run_query(
+                    "SELECT role FROM users WHERE user_id = %s LIMIT 1",
+                    f"SELECT role FROM users WHERE user_id = {user_id} LIMIT 1",
+                    params=(user_id,),
+                )
                 if not user_rows:
                     self.send_json_response({"success": False, "error": "User does not exist"}, 401)
                     return
 
                 user_role = user_rows[0].get("role", "student").lower()
-                
-                # Security Rule: Only faculty or admin accounts may receive priority queue placement
-                if user_role in ["faculty", "admin"]:
+                if user_role in ("faculty", "admin"):
                     priority = requested_priority if requested_priority > 0 else 3
                 else:
-                    # Students always receive priority = 0 (Standard FIFO queue)
                     priority = 0
 
                 total_price = sum(float(i.get("price", 0)) * int(i.get("quantity", 1)) for i in items)
                 summary_parts = [f"{i.get('food_name')} x{i.get('quantity')}" for i in items]
                 order_type = ", ".join(summary_parts)[:20] if summary_parts else "Meal"
-                
-                # Payment method from client: "Cash" or "Online / UPI"
+
                 payment_method = body.get("payment_method", "Cash")
-                if payment_method not in ["Cash", "Online / UPI"]:
+                if payment_method not in ("Cash", "Online / UPI"):
                     payment_method = "Cash"
-                
-                # Payment status is always Pending at checkout (neither cash nor online UPI is auto-marked paid)
                 payment_status = "Pending"
 
-                # Insert into orders table with payment columns
-                order_sql = f"""
-                INSERT INTO orders (user_id, order_type, priority, status, total_price, payment_method, payment_status)
-                VALUES ({user_id}, '{order_type.replace("'", "''")}', {priority}, 'pending', {total_price}, '{payment_method}', '{payment_status}');
-                SELECT LAST_INSERT_ID() as order_id;
-                """
-                # Run insert and retrieve ID
-                rows = run_mysql_query(order_sql)
-                order_id = None
-                for r in rows:
-                    if "order_id" in r:
-                        order_id = int(r["order_id"])
-                        break
+                if USE_POSTGRES:
+                    inserted = run_pg_query(
+                        """
+                        INSERT INTO orders (user_id, order_type, priority, status, total_price, payment_method, payment_status)
+                        VALUES (%s, %s, %s, 'pending', %s, %s, %s)
+                        RETURNING order_id
+                        """,
+                        params=(user_id, order_type, priority, total_price, payment_method, payment_status),
+                    )
+                    order_id = int(inserted[0]["order_id"])
 
-                if not order_id:
-                    max_row = run_mysql_query("SELECT MAX(order_id) as order_id FROM orders")
-                    order_id = int(max_row[0]["order_id"])
+                    for itm in items:
+                        fname = str(itm.get("food_name", ""))
+                        qty = int(itm.get("quantity", 1))
+                        prc = float(itm.get("price", 0))
+                        run_pg_query(
+                            "INSERT INTO order_items (order_id, item_name, quantity, price) VALUES (%s, %s, %s, %s)",
+                            params=(order_id, fname, qty, prc),
+                            fetch=False,
+                        )
+                        run_pg_query(
+                            """
+                            INSERT INTO food_popularity (food_name, order_count)
+                            VALUES (%s, %s)
+                            ON CONFLICT (food_name) DO UPDATE
+                            SET order_count = food_popularity.order_count + EXCLUDED.order_count
+                            """,
+                            params=(fname, qty),
+                            fetch=False,
+                        )
+                else:
+                    order_sql = f"""
+                    INSERT INTO orders (user_id, order_type, priority, status, total_price, payment_method, payment_status)
+                    VALUES ({user_id}, '{order_type.replace("'", "''")}', {priority}, 'pending', {total_price}, '{payment_method}', '{payment_status}');
+                    SELECT LAST_INSERT_ID() as order_id;
+                    """
+                    rows = run_mysql_query(order_sql)
+                    order_id = None
+                    for r in rows:
+                        if "order_id" in r:
+                            order_id = int(r["order_id"])
+                            break
+                    if not order_id:
+                        max_row = run_mysql_query("SELECT MAX(order_id) as order_id FROM orders")
+                        order_id = int(max_row[0]["order_id"])
 
-                # Insert items into order_items and update popularity in food_popularity
-                for itm in items:
-                    fname = itm.get("food_name", "").replace("'", "''")
-                    qty = int(itm.get("quantity", 1))
-                    prc = float(itm.get("price", 0))
-                    run_mysql_query(f"INSERT INTO order_items (order_id, item_name, quantity, price) VALUES ({order_id}, '{fname}', {qty}, {prc})", fetch=False)
-                    run_mysql_query(f"INSERT INTO food_popularity (food_name, order_count) VALUES ('{fname}', {qty}) ON DUPLICATE KEY UPDATE order_count = order_count + {qty}", fetch=False)
+                    for itm in items:
+                        fname = itm.get("food_name", "").replace("'", "''")
+                        qty = int(itm.get("quantity", 1))
+                        prc = float(itm.get("price", 0))
+                        run_mysql_query(
+                            f"INSERT INTO order_items (order_id, item_name, quantity, price) VALUES ({order_id}, '{fname}', {qty}, {prc})",
+                            fetch=False,
+                        )
+                        run_mysql_query(
+                            f"INSERT INTO food_popularity (food_name, order_count) VALUES ('{fname}', {qty}) ON DUPLICATE KEY UPDATE order_count = order_count + {qty}",
+                            fetch=False,
+                        )
 
                 self.send_json_response({
-                    "success": True, 
-                    "order_id": order_id, 
-                    "priority": priority, 
-                    "total_price": total_price, 
+                    "success": True,
+                    "order_id": order_id,
+                    "priority": priority,
+                    "total_price": total_price,
                     "payment_method": payment_method,
                     "payment_status": payment_status,
-                    "status": "pending"
+                    "status": "pending",
                 })
 
             elif path == "/api/orders/update-payment":
@@ -319,47 +605,64 @@ class CanteenApiHandler(http.server.SimpleHTTPRequestHandler):
                 new_payment_status = body.get("payment_status", "Paid").strip()
                 admin_id = int(body.get("admin_id", 0))
 
-                # Server-Side Authorization: Verify admin role before permitting payment confirmation
                 if admin_id > 0:
-                    admin_check = run_mysql_query(f"SELECT role FROM users WHERE user_id = {admin_id} LIMIT 1")
+                    admin_check = run_query(
+                        "SELECT role FROM users WHERE user_id = %s LIMIT 1",
+                        f"SELECT role FROM users WHERE user_id = {admin_id} LIMIT 1",
+                        params=(admin_id,),
+                    )
                     if not admin_check or admin_check[0].get("role") != "admin":
-                        self.send_json_response({"success": False, "error": "Unauthorized: Only Canteen Staff/Admin can confirm payments."}, 403)
+                        self.send_json_response(
+                            {"success": False, "error": "Unauthorized: Only Canteen Staff/Admin can confirm payments."},
+                            403,
+                        )
                         return
 
-                if new_payment_status not in ["Paid", "Pending", "Unpaid / Remaining"]:
+                if new_payment_status not in ("Paid", "Pending", "Unpaid / Remaining"):
                     new_payment_status = "Paid"
 
-                run_mysql_query(f"UPDATE orders SET payment_status = '{new_payment_status}' WHERE order_id = {order_id}", fetch=False)
+                run_query(
+                    "UPDATE orders SET payment_status = %s WHERE order_id = %s",
+                    f"UPDATE orders SET payment_status = '{new_payment_status}' WHERE order_id = {order_id}",
+                    params=(new_payment_status, order_id),
+                    fetch=False,
+                )
                 self.send_json_response({"success": True, "order_id": order_id, "payment_status": new_payment_status})
 
             elif path == "/api/orders/process-next":
-                queue_type = body.get("queue", "any") # 'priority', 'normal', 'any'
-                
+                queue_type = body.get("queue", "any")
                 if queue_type == "priority":
                     sql = "SELECT order_id FROM orders WHERE status = 'pending' AND priority > 0 ORDER BY priority DESC, order_id ASC LIMIT 1"
                 elif queue_type == "normal":
                     sql = "SELECT order_id FROM orders WHERE status = 'pending' AND priority = 0 ORDER BY order_id ASC LIMIT 1"
                 else:
-                    # Next order gives precedence to priority > 0
-                    sql = "SELECT order_id FROM orders WHERE status = 'pending' ORDER BY (priority > 0) DESC, priority DESC, order_id ASC LIMIT 1"
-                
-                rows = run_mysql_query(sql)
+                    sql = "SELECT order_id FROM orders WHERE status = 'pending' ORDER BY CASE WHEN priority > 0 THEN 0 ELSE 1 END, priority DESC, order_id ASC LIMIT 1"
+
+                rows = run_query(sql)
                 if not rows:
                     self.send_json_response({"success": False, "error": "No pending orders in queue"}, 404)
                     return
-                
+
                 next_order_id = int(rows[0]["order_id"])
-                run_mysql_query(f"UPDATE orders SET status = 'completed' WHERE order_id = {next_order_id}", fetch=False)
+                run_query(
+                    "UPDATE orders SET status = 'completed' WHERE order_id = %s",
+                    f"UPDATE orders SET status = 'completed' WHERE order_id = {next_order_id}",
+                    params=(next_order_id,),
+                    fetch=False,
+                )
                 self.send_json_response({"success": True, "processed_order_id": next_order_id, "status": "completed"})
 
             elif path == "/api/orders/cancel":
                 order_id = int(body.get("order_id"))
-                # Check status and creation timestamp
-                check = run_mysql_query(f"SELECT status, created_at, TIMESTAMPDIFF(SECOND, created_at, NOW()) as elapsed_sec FROM orders WHERE order_id = {order_id}")
+                check = run_query(
+                    "SELECT status, created_at, EXTRACT(EPOCH FROM (NOW() - created_at))::INT AS elapsed_sec FROM orders WHERE order_id = %s",
+                    f"SELECT status, created_at, TIMESTAMPDIFF(SECOND, created_at, NOW()) as elapsed_sec FROM orders WHERE order_id = {order_id}",
+                    params=(order_id,),
+                )
                 if not check:
                     self.send_json_response({"success": False, "error": "Order not found"}, 404)
                     return
-                
+
                 order_status = check[0]["status"]
                 if order_status != "pending":
                     self.send_json_response({"success": False, "error": f"Cannot cancel order with status '{order_status}'"}, 400)
@@ -370,74 +673,143 @@ class CanteenApiHandler(http.server.SimpleHTTPRequestHandler):
                 except Exception:
                     elapsed = 0
 
-                # 60-second cancellation window enforcement (1 minute rule)
                 if elapsed > 60:
-                    self.send_json_response({"success": False, "error": f"Cancellation window expired ({elapsed}s elapsed). Orders can only be cancelled within 60 seconds of placement."}, 400)
+                    self.send_json_response(
+                        {
+                            "success": False,
+                            "error": f"Cancellation window expired ({elapsed}s elapsed). Orders can only be cancelled within 60 seconds of placement.",
+                        },
+                        400,
+                    )
                     return
 
-                run_mysql_query(f"UPDATE orders SET status = 'cancelled' WHERE order_id = {order_id}", fetch=False)
-                self.send_json_response({"success": True, "order_id": order_id, "status": "cancelled", "message": "Order cancelled within 1-minute window"})
+                run_query(
+                    "UPDATE orders SET status = 'cancelled' WHERE order_id = %s",
+                    f"UPDATE orders SET status = 'cancelled' WHERE order_id = {order_id}",
+                    params=(order_id,),
+                    fetch=False,
+                )
+                self.send_json_response({
+                    "success": True,
+                    "order_id": order_id,
+                    "status": "cancelled",
+                    "message": "Order cancelled within 1-minute window",
+                })
 
             elif path == "/api/orders/restore":
                 order_id = int(body.get("order_id"))
-                run_mysql_query(f"UPDATE orders SET status = 'pending' WHERE order_id = {order_id}", fetch=False)
+                run_query(
+                    "UPDATE orders SET status = 'pending' WHERE order_id = %s",
+                    f"UPDATE orders SET status = 'pending' WHERE order_id = {order_id}",
+                    params=(order_id,),
+                    fetch=False,
+                )
                 self.send_json_response({"success": True, "order_id": order_id, "status": "pending"})
 
             elif path == "/api/menu/add":
-                name = body.get("name", "").strip().replace("'", "''")
-                cat = body.get("category", "General").strip().replace("'", "''")
+                raw_name = body.get("name", "").strip()
+                raw_cat = body.get("category", "General").strip()
                 price = float(body.get("price", 0))
                 avail = 1 if body.get("available", True) else 0
 
-                # Determine next sequential food_id
-                max_id_row = run_mysql_query("SELECT COALESCE(MAX(food_id), 0) + 1 as next_id FROM menu")
+                max_id_row = run_query("SELECT COALESCE(MAX(food_id), 0) + 1 AS next_id FROM menu")
                 next_id = int(max_id_row[0]["next_id"]) if max_id_row else 1
 
-                run_mysql_query(f"INSERT INTO menu (food_id, food_name, category, price, available) VALUES ({next_id}, '{name}', '{cat}', {price}, {avail})", fetch=False)
+                if USE_POSTGRES:
+                    run_pg_query(
+                        "INSERT INTO menu (food_id, food_name, category, price, available) VALUES (%s, %s, %s, %s, %s)",
+                        params=(next_id, raw_name, raw_cat, price, avail),
+                        fetch=False,
+                    )
+                    run_pg_query(
+                        "SELECT setval(pg_get_serial_sequence('menu', 'food_id'), COALESCE((SELECT MAX(food_id) FROM menu), 1))",
+                        fetch=False,
+                    )
+                else:
+                    name = raw_name.replace("'", "''")
+                    cat = raw_cat.replace("'", "''")
+                    run_mysql_query(
+                        f"INSERT INTO menu (food_id, food_name, category, price, available) VALUES ({next_id}, '{name}', '{cat}', {price}, {avail})",
+                        fetch=False,
+                    )
                 self.send_json_response({"success": True, "message": f"Item added successfully with ID #{next_id}"})
 
             elif path == "/api/menu/update":
                 fid = int(body.get("food_id"))
-                name = body.get("name", "").strip().replace("'", "''")
-                cat = body.get("category", "General").strip().replace("'", "''")
+                raw_name = body.get("name", "").strip()
+                raw_cat = body.get("category", "General").strip()
                 price = float(body.get("price", 0))
                 avail = 1 if body.get("available", True) else 0
-                run_mysql_query(f"UPDATE menu SET food_name = '{name}', category = '{cat}', price = {price}, available = {avail} WHERE food_id = {fid}", fetch=False)
+
+                name = raw_name.replace("'", "''")
+                cat = raw_cat.replace("'", "''")
+                run_query(
+                    "UPDATE menu SET food_name = %s, category = %s, price = %s, available = %s WHERE food_id = %s",
+                    f"UPDATE menu SET food_name = '{name}', category = '{cat}', price = {price}, available = {avail} WHERE food_id = {fid}",
+                    params=(raw_name, raw_cat, price, avail, fid),
+                    fetch=False,
+                )
                 self.send_json_response({"success": True, "message": "Item updated successfully"})
 
             elif path == "/api/menu/delete":
                 fid = int(body.get("food_id"))
-                # Delete item
-                run_mysql_query(f"DELETE FROM menu WHERE food_id = {fid}", fetch=False)
-
-                # Resequence food_ids so they remain consecutive 1, 2, 3... without gaps
-                resequence_sql = """
-                SET @new_id = 0;
-                UPDATE menu SET food_id = (@new_id := @new_id + 1) ORDER BY food_id ASC;
-                """
-                run_mysql_query(resequence_sql, fetch=False)
+                if USE_POSTGRES:
+                    conn = psycopg2.connect(DATABASE_URL)
+                    try:
+                        with conn:
+                            with conn.cursor() as cur:
+                                cur.execute("DELETE FROM menu WHERE food_id = %s", (fid,))
+                                cur.execute(
+                                    """
+                                    WITH ranked AS (
+                                        SELECT food_id AS old_id, ROW_NUMBER() OVER (ORDER BY food_id ASC) AS new_id
+                                        FROM menu
+                                    )
+                                    UPDATE menu m
+                                    SET food_id = -r.new_id
+                                    FROM ranked r
+                                    WHERE m.food_id = r.old_id
+                                    """
+                                )
+                                cur.execute("UPDATE menu SET food_id = -food_id WHERE food_id < 0")
+                                cur.execute(
+                                    "SELECT setval(pg_get_serial_sequence('menu', 'food_id'), COALESCE((SELECT MAX(food_id) FROM menu), 1))"
+                                )
+                    finally:
+                        conn.close()
+                else:
+                    run_mysql_query(f"DELETE FROM menu WHERE food_id = {fid}", fetch=False)
+                    resequence_sql = """
+                    SET @new_id = 0;
+                    UPDATE menu SET food_id = (@new_id := @new_id + 1) ORDER BY food_id ASC;
+                    """
+                    run_mysql_query(resequence_sql, fetch=False)
 
                 self.send_json_response({"success": True, "message": "Item deleted and menu IDs resequenced successfully"})
 
             else:
                 self.send_json_response({"success": False, "error": "Not Found"}, 404)
 
-        except Exception as e:
-            self.send_json_response({"success": False, "error": str(e)}, 500)
+        except Exception as exc:
+            self.send_json_response({"success": False, "error": str(exc)}, 500)
+
 
 def main():
+    ensure_pg_schema()
     os.chdir(FRONTEND_DIR)
-    with socketserver.ThreadingTCPServer(("", PORT), CanteenApiHandler) as httpd:
-        print(f"=======================================================")
-        print(f"  Smart Canteen Management Web Server & REST API        ")
-        print(f"  Live at: http://localhost:{PORT}                      ")
-        print(f"  Connecting to MySQL ({DB_NAME})                      ")
-        print(f"=======================================================")
+    engine_label = "PostgreSQL (DATABASE_URL)" if USE_POSTGRES else f"MySQL ({DB_NAME})"
+    with ReusableThreadingTCPServer(("0.0.0.0", PORT), CanteenApiHandler) as httpd:
+        print("=======================================================")
+        print("  Smart Canteen Management Web Server & REST API       ")
+        print(f"  Listening on: http://0.0.0.0:{PORT}")
+        print(f"  Database Engine: {engine_label}")
+        print("=======================================================")
         try:
             httpd.serve_forever()
         except KeyboardInterrupt:
             print("\nServer stopping...")
             httpd.server_close()
+
 
 if __name__ == "__main__":
     main()

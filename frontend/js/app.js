@@ -3,9 +3,9 @@
  * Handles State, Cart, Undo Stack, REST API Sync, and Role-Based Dashboards
  */
 
-// Dynamic API Base URL (works seamlessly whether hosted on port 8000 or custom port/proxy)
-const API_BASE = window.location.origin.includes('localhost') 
-  ? `${window.location.origin}/api` 
+// Dynamic API Base URL (works seamlessly on Antideploy, localhost, or custom port/proxy)
+const API_BASE = window.location.protocol.startsWith('http')
+  ? `${window.location.origin}/api`
   : 'http://localhost:8000/api';
 
 // Application State

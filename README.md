@@ -24,6 +24,12 @@ A full-stack, data-structures-backed Smart Canteen Management System developed i
 2. **MySQL Server 8.0** (running locally on default port 3306 with database `smart_canteen`)
 3. **Python 3.x**
 
+### Database Setup (First-Time)
+Initialize the `smart_canteen` database, tables, and sample seed data using [schema.sql](file:///backend/database/schema.sql):
+```powershell
+& "C:\Program Files\MySQL\MySQL Server 8.0\bin\mysql.exe" -u root -p -e "SOURCE backend/database/schema.sql"
+```
+
 ### Quick Launch (One-Click)
 Set the MySQL password in the current PowerShell session, then run the root launcher:
 ```powershell

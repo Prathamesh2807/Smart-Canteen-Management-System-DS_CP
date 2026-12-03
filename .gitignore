@@ -1,2 +1,8 @@
 backend/*.exe
 backend/**/*.o
+.env
+.env.*
+__pycache__/
+*.pyc
+.venv/
+venv/
