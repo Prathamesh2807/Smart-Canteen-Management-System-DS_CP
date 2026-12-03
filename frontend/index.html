@@ -1,0 +1,459 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Smart Canteen Management System</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+
+  <!-- Top Navigation Bar -->
+  <header class="navbar">
+    <div class="nav-container">
+      <div class="brand">
+        <div class="logo-icon">🍽️</div>
+        <div class="brand-text">
+          <h1>Smart Canteen</h1>
+          <span class="subtext">VIT College • DS Project</span>
+        </div>
+      </div>
+
+      <nav class="nav-links">
+        <button id="nav-menu-btn" class="nav-btn active" onclick="showSection('menu-section')">Menu</button>
+        <button id="nav-orders-btn" class="nav-btn auth-student" onclick="showSection('orders-section')">My Orders</button>
+        <button id="nav-admin-btn" class="nav-btn auth-admin" onclick="showSection('admin-section')">Admin Portal</button>
+      </nav>
+
+      <div class="nav-actions">
+        <!-- Live Cart Toggle -->
+        <button id="cart-toggle-btn" class="cart-btn" onclick="toggleCartModal()">
+          <span class="cart-icon">🛒</span>
+          <span class="cart-label">Cart</span>
+          <span id="cart-badge" class="cart-badge">0</span>
+        </button>
+
+        <!-- User Authentication Section -->
+        <div id="auth-box" class="auth-box">
+          <button id="login-modal-btn" class="btn btn-primary" onclick="openLoginModal()">Login</button>
+          <div id="user-profile" class="user-profile hidden">
+            <span class="user-avatar" id="user-avatar">👤</span>
+            <div class="user-info">
+              <span id="user-name" class="user-name">Student</span>
+              <span id="user-role-badge" class="role-badge">Student</span>
+            </div>
+            <button class="btn-icon-danger" onclick="logout()" title="Logout">🚪</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Notification Toast Container -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <!-- Main App Content -->
+  <main class="main-content">
+
+    <!-- 1. FOOD MENU SECTION (STUDENT / GUEST VIEW) -->
+    <section id="menu-section" class="app-section active">
+      <!-- Banner / Search Hero -->
+      <div class="hero-banner">
+        <div class="hero-content">
+          <h2>Delicious Food, Instant Pickup 🚀</h2>
+          <p>Powered by Linked Lists, Queues & Hash Table Popularity Tracking</p>
+          
+          <div class="search-bar-container">
+            <input type="text" id="menu-search-input" placeholder="Search dish name, e.g. Vada Pav, Misal, Dosa..." oninput="handleSearch()">
+            <span class="search-icon">🔍</span>
+          </div>
+        </div>
+        
+        <!-- Live Interactive Canteen Queue Status Pill -->
+        <div class="queue-status-card interactive" onclick="openLiveQueueModal()" title="Click to inspect live Queue positions">
+          <div class="q-stat">
+            <span class="stat-num" id="stat-normal-count">0</span>
+            <span class="stat-label">Normal Queue (FIFO)</span>
+          </div>
+          <div class="q-divider"></div>
+          <div class="q-stat">
+            <span class="stat-num highlight" id="stat-priority-count">0</span>
+            <span class="stat-label">VIP / Priority Queue</span>
+          </div>
+          <span class="q-click-hint">🔍 View Live Queue</span>
+        </div>
+      </div>
+
+      <!-- Category Filter Pills -->
+      <div class="categories-bar" id="category-pills">
+        <button class="cat-pill active" onclick="filterCategory('All')">All Items</button>
+        <button class="cat-pill" onclick="filterCategory('Snacks')">Snacks</button>
+        <button class="cat-pill" onclick="filterCategory('Breakfast')">Breakfast</button>
+        <button class="cat-pill" onclick="filterCategory('South Indian')">South Indian</button>
+        <button class="cat-pill" onclick="filterCategory('Fast Food')">Fast Food</button>
+        <button class="cat-pill" onclick="filterCategory('Meals')">Meals</button>
+        <button class="cat-pill" onclick="filterCategory('Rolls')">Rolls</button>
+        <button class="cat-pill" onclick="filterCategory('Beverages')">Beverages</button>
+      </div>
+
+      <!-- Food Items Grid -->
+      <div class="menu-grid-container">
+        <div id="menu-grid" class="menu-grid">
+          <!-- Dynamically filled by JS -->
+          <div class="loader-spinner">Loading Menu from MySQL...</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. STUDENT ORDERS SECTION -->
+    <section id="orders-section" class="app-section">
+      <div class="section-header">
+        <div class="header-with-back">
+          <button class="btn btn-secondary btn-back" onclick="showSection('menu-section')">
+            ← Back to Menu
+          </button>
+          <div>
+            <h2>My Order History & Live Status</h2>
+            <p>Track your token numbers and order queue positions in real time</p>
+          </div>
+        </div>
+        <button class="btn btn-secondary" onclick="loadUserOrders()">🔄 Refresh</button>
+      </div>
+
+      <!-- Undo Action Bar (Stack Integration) -->
+      <div id="undo-bar" class="undo-banner hidden">
+        <span>⚠️ Just placed an order by mistake? You can undo the last action!</span>
+        <button class="btn btn-sm btn-warning" onclick="undoLastOrderAction()">↩️ Undo Last Action</button>
+      </div>
+
+      <div class="orders-table-wrapper">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Order ID</th>
+              <th>Items</th>
+              <th>Order Type</th>
+              <th>Total (₹)</th>
+              <th>Payment</th>
+              <th>Date / Time</th>
+              <th>Status</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody id="student-orders-tbody">
+            <!-- Dynamically populated -->
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 3. ADMIN PORTAL SECTION -->
+    <section id="admin-section" class="app-section">
+      <div class="section-header">
+        <div class="header-with-back">
+          <button class="btn btn-secondary btn-back" onclick="showSection('menu-section')">
+            ← Back to Menu
+          </button>
+          <div>
+            <h2>Canteen Staff & Kitchen Dispatch Portal</h2>
+            <p>Manage in-memory FIFO / Priority Queues, Menu CRUD & Popularity Analytics</p>
+          </div>
+        </div>
+        <div class="admin-top-actions">
+          <button class="btn btn-primary" onclick="openAddMenuModal()">➕ Add New Food Item</button>
+          <button class="btn btn-secondary" onclick="loadAdminData()">🔄 Refresh All</button>
+        </div>
+      </div>
+
+      <!-- Kitchen Display Screen (KDS) Queue View -->
+      <div class="admin-grid">
+        <!-- Priority Queue Card -->
+        <div class="dashboard-card priority-card">
+          <div class="card-title-bar">
+            <h3>⭐ Priority Order Queue (VIP / Staff)</h3>
+            <button class="btn btn-sm btn-highlight" onclick="processNextOrder('priority')">⚡ Serve Next Priority</button>
+          </div>
+          <div class="card-body">
+            <div id="priority-queue-list" class="queue-list">
+              <!-- Dynamically populated -->
+            </div>
+          </div>
+        </div>
+
+        <!-- Normal FIFO Queue Card -->
+        <div class="dashboard-card">
+          <div class="card-title-bar">
+            <h3>⏳ Standard FIFO Order Queue</h3>
+            <button class="btn btn-sm btn-primary" onclick="processNextOrder('normal')">Serve Next Standard</button>
+          </div>
+          <div class="card-body">
+            <div id="normal-queue-list" class="queue-list">
+              <!-- Dynamically populated -->
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Popularity Analytics & Menu CRUD Table -->
+      <div class="admin-grid" style="margin-top: 24px;">
+        <!-- Analytics Hash Table View -->
+        <div class="dashboard-card">
+          <div class="card-title-bar">
+            <h3>📊 Trending Food Analytics (Hash Table)</h3>
+          </div>
+          <div class="card-body">
+            <div id="popularity-chart-list" class="popularity-list">
+              <!-- Populated via FoodHashTable sync -->
+            </div>
+          </div>
+        </div>
+
+        <!-- Live Orders Overview -->
+        <div class="dashboard-card">
+          <div class="card-title-bar">
+            <h3>📋 All Orders Overview</h3>
+          </div>
+          <div class="card-body scrollable-y">
+            <table class="data-table compact">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Customer</th>
+                  <th>Type</th>
+                  <th>Total</th>
+                  <th>Payment</th>
+                  <th>Status</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="admin-all-orders-tbody">
+                <!-- Dynamically populated -->
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- Menu Management Table -->
+      <div class="dashboard-card" style="margin-top: 24px;">
+        <div class="card-title-bar">
+          <div>
+            <h3>🍔 Menu Inventory Management (Linked List Sync)</h3>
+            <span class="field-hint">Manage canteen food items, prices, and instant availability</span>
+          </div>
+          <button class="btn btn-primary" onclick="openAddMenuModal()">
+            ➕ Add New Food Item
+          </button>
+        </div>
+        <div class="card-body">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Dish Name</th>
+                <th>Category</th>
+                <th>Price (₹)</th>
+                <th>Availability</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="admin-menu-tbody">
+              <!-- Populated from MySQL Menu -->
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- SHOPPING CART SLIDE-OVER MODAL -->
+  <div id="cart-modal" class="modal-overlay hidden" onclick="handleModalBackdrop(event, 'cart-modal')">
+    <div class="modal-content cart-drawer">
+      <div class="modal-header">
+        <h3>🛒 Your Canteen Cart</h3>
+        <button class="btn-close" onclick="toggleCartModal()">✕</button>
+      </div>
+
+      <div class="cart-items-container" id="cart-items-list">
+        <!-- Dynamically rendered cart items -->
+      </div>
+
+      <div class="cart-footer">
+        <!-- Role-based notice / Faculty Priority Indicator -->
+        <div id="cart-faculty-priority-box" class="priority-selector hidden">
+          <label class="checkbox-container">
+            <input type="checkbox" id="cart-priority-chk" checked>
+            <span class="checkmark"></span>
+            <strong>⭐ Faculty Priority Order Enabled</strong>
+          </label>
+          <p class="field-hint">Authenticated Faculty orders are dispatched directly to the Priority Order Queue.</p>
+        </div>
+
+        <!-- Payment Method Selection -->
+        <div class="payment-method-selector">
+          <label class="form-label-bold">Payment Method:</label>
+          <div class="payment-options">
+            <label class="payment-radio-option">
+              <input type="radio" name="payment_method" value="Cash" checked>
+              <span class="radio-label">💵 Cash at Counter</span>
+            </label>
+            <label class="payment-radio-option">
+              <input type="radio" name="payment_method" value="Online / UPI">
+              <span class="radio-label">📱 Online / UPI (Demo)</span>
+            </label>
+          </div>
+          <p class="field-hint" style="font-size: 11px; margin-top: 4px;">Status will be tracked as <strong>Pending</strong> until verified by staff.</p>
+        </div>
+
+        <div class="cart-summary-row">
+          <span>Subtotal:</span>
+          <span id="cart-subtotal">₹0.00</span>
+        </div>
+        <div class="cart-summary-row total-row">
+          <span>Total Amount:</span>
+          <span id="cart-total" class="highlight-price">₹0.00</span>
+        </div>
+
+        <button id="checkout-btn" class="btn btn-primary btn-block btn-lg" onclick="checkoutOrder()">
+          🚀 Confirm & Place Order
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- LOGIN / REGISTER / ROLE SWITCH MODAL -->
+  <div id="login-modal" class="modal-overlay hidden" onclick="handleModalBackdrop(event, 'login-modal')">
+    <div class="modal-content auth-dialog">
+      <div class="modal-header">
+        <h3 id="auth-modal-title">Sign In to Smart Canteen</h3>
+        <button class="btn-close" onclick="closeLoginModal()">✕</button>
+      </div>
+
+      <!-- Auth Mode Tabs -->
+      <div class="auth-tabs">
+        <button type="button" class="auth-tab active" id="tab-login" onclick="switchAuthTab('login')">Sign In</button>
+        <button type="button" class="auth-tab" id="tab-register" onclick="switchAuthTab('register')">Register New Account</button>
+      </div>
+
+      <!-- Sign In View -->
+      <div id="auth-login-view">
+        <div class="auth-presets">
+          <p class="field-hint">Demo Accounts (Click to prefill):</p>
+          <div class="preset-buttons">
+            <button class="btn-preset" onclick="fillLogin('prathamesh@vit.edu', 'pass123')">🎓 Student: Prathamesh</button>
+            <button class="btn-preset" onclick="fillLogin('faculty@vit.edu', 'faculty123')">🏛️ Faculty: Prof. Kulkarni</button>
+            <button class="btn-preset" onclick="fillLogin('admin@canteen.com', 'admin123')">👨‍🍳 Staff: Admin</button>
+          </div>
+        </div>
+
+        <form id="login-form" onsubmit="handleLoginSubmit(event)">
+          <div class="form-group">
+            <label for="login-email">Email Address</label>
+            <input type="email" id="login-email" required placeholder="name@vit.edu">
+          </div>
+          <div class="form-group">
+            <label for="login-password">Password</label>
+            <input type="password" id="login-password" required placeholder="••••••••">
+          </div>
+          <button type="submit" class="btn btn-primary btn-block btn-lg">Sign In</button>
+        </form>
+      </div>
+
+      <!-- Register View -->
+      <div id="auth-register-view" class="hidden">
+        <form id="register-form" onsubmit="handleRegisterSubmit(event)">
+          <div class="form-group">
+            <label for="reg-name">Full Name</label>
+            <input type="text" id="reg-name" required placeholder="e.g. John Doe">
+          </div>
+          <div class="form-group">
+            <label for="reg-email">Email Address</label>
+            <input type="email" id="reg-email" required placeholder="e.g. john@vit.edu">
+          </div>
+          <div class="form-group">
+            <label for="reg-password">Create Password</label>
+            <input type="password" id="reg-password" required placeholder="At least 6 characters">
+          </div>
+          <div class="form-group">
+            <label for="reg-role">Account Type</label>
+            <select id="reg-role" required>
+              <option value="student" selected>🎓 Student (Standard FIFO Orders)</option>
+              <option value="faculty">🏛️ Faculty / Staff (Priority Orders)</option>
+            </select>
+          </div>
+          <button type="submit" class="btn btn-primary btn-block btn-lg">Create Account & Sign In</button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- ADD / EDIT MENU ITEM MODAL -->
+  <div id="menu-modal" class="modal-overlay hidden" onclick="handleModalBackdrop(event, 'menu-modal')">
+    <div class="modal-content form-dialog">
+      <div class="modal-header">
+        <h3 id="menu-modal-title">Add Menu Item</h3>
+        <button class="btn-close" onclick="closeMenuModal()">✕</button>
+      </div>
+
+      <form id="menu-item-form" onsubmit="handleMenuFormSubmit(event)">
+        <input type="hidden" id="menu-form-id">
+        <div class="form-group">
+          <label for="menu-form-name">Dish Name</label>
+          <input type="text" id="menu-form-name" required placeholder="e.g. Paneer Butter Masala">
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label for="menu-form-category">Category</label>
+            <select id="menu-form-category" required>
+              <option value="Snacks">Snacks</option>
+              <option value="Breakfast">Breakfast</option>
+              <option value="South Indian">South Indian</option>
+              <option value="Fast Food">Fast Food</option>
+              <option value="Meals">Meals</option>
+              <option value="Rolls">Rolls</option>
+              <option value="Beverages">Beverages</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="menu-form-price">Price (₹)</label>
+            <input type="number" id="menu-form-price" min="5" step="1" required placeholder="50">
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="checkbox-container">
+            <input type="checkbox" id="menu-form-available" checked>
+            <span class="checkmark"></span>
+            Item Available for Ordering
+          </label>
+        </div>
+        <button type="submit" class="btn btn-primary btn-block btn-lg">Save Menu Item</button>
+      </form>
+  <!-- LIVE QUEUE INSPECTOR MODAL -->
+  <div id="live-queue-modal" class="modal-overlay hidden" onclick="handleModalBackdrop(event, 'live-queue-modal')">
+    <div class="modal-content" style="max-width: 650px;">
+      <div class="modal-header">
+        <h3>🚦 Live Canteen Queue Inspector</h3>
+        <button class="btn-close" onclick="closeLiveQueueModal()">✕</button>
+      </div>
+      <div style="padding: 20px 24px;">
+        <p class="field-hint" style="margin-bottom: 16px;">Real-time view of orders being prepared in the kitchen (FIFO & Priority Dispatch).</p>
+        
+        <div style="display: flex; gap: 10px; margin-bottom: 16px;">
+          <button id="tab-prio-btn" class="cat-pill active" onclick="switchQueueModalTab('priority')">⭐ Priority Queue (<span id="modal-prio-badge">0</span>)</button>
+          <button id="tab-norm-btn" class="cat-pill" onclick="switchQueueModalTab('normal')">⏳ FIFO Normal Queue (<span id="modal-norm-badge">0</span>)</button>
+        </div>
+
+        <div id="modal-queue-content" class="queue-list" style="max-height: 340px; overflow-y: auto;">
+          <!-- Dynamically populated -->
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="js/app.js"></script>
+</body>
+</html>

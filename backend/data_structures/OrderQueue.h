@@ -33,6 +33,8 @@ class OrderQueue{
         void displayOrders();
 
         bool isEmpty();
+
+        bool cancelOrder(int orderId);
 };
 
 #endif

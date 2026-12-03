@@ -110,3 +110,40 @@ void OrderQueue::displayOrders(){
 bool OrderQueue::isEmpty(){
     return front == NULL;
 }
+
+bool OrderQueue::cancelOrder(int orderId) {
+    if (front == NULL) {
+        cout << "Queue is empty. Cannot cancel order." << endl;
+        return false;
+    }
+
+    if (front->orderId == orderId) {
+        Node* temp = front;
+        front = front->next;
+        if (front == NULL) {
+            rear = NULL;
+        }
+        delete temp;
+        cout << "Order " << orderId << " cancelled successfully from standard queue." << endl;
+        return true;
+    }
+
+    Node* temp = front;
+    while (temp->next != NULL && temp->next->orderId != orderId) {
+        temp = temp->next;
+    }
+
+    if (temp->next == NULL) {
+        cout << "Order ID " << orderId << " not found in standard queue." << endl;
+        return false;
+    }
+
+    Node* delNode = temp->next;
+    temp->next = delNode->next;
+    if (delNode == rear) {
+        rear = temp;
+    }
+    delete delNode;
+    cout << "Order " << orderId << " cancelled successfully from standard queue." << endl;
+    return true;
+}
