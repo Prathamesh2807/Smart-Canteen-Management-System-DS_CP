@@ -102,6 +102,8 @@ function showSection(sectionId, updateHistory = true) {
     document.getElementById('nav-menu-btn').classList.add('active');
   } else if (sectionId === 'navigation-section') {
     document.getElementById('nav-campus-btn').classList.add('active');
+    const s1 = document.getElementById('campus-start-select');
+    if (s1) s1.value = selectedCampusStart;
     fetchCampusRoute();
   } else if (sectionId === 'orders-section') {
     document.getElementById('nav-orders-btn').classList.add('active');
@@ -817,8 +819,13 @@ function renderCart() {
   const bulkCountEl = document.getElementById('cart-bulk-count');
   const prepEl = document.getElementById('cart-prep-estimate');
 
+  const cartWalkEl = document.getElementById('cart-walk-estimate');
+  const cartStartEl = document.getElementById('cart-start-node');
+  if (cartStartEl) cartStartEl.value = selectedCampusStart;
+
   if (state.cart.length === 0) {
     if (bulkWarning) bulkWarning.classList.add('hidden');
+    if (cartWalkEl) cartWalkEl.textContent = '—';
     if (prepEl) prepEl.textContent = '—';
     list.innerHTML = `
       <div style="text-align: center; padding: 40px; color: var(--text-muted);">
@@ -1687,14 +1694,47 @@ function onStartLocationChange(nodeId) {
   localStorage.setItem('canteen_start_node', nodeId);
   const s1 = document.getElementById('campus-start-select');
   const s2 = document.getElementById('orders-start-node');
+  const s3 = document.getElementById('cart-start-node');
   if (s1 && s1.value !== nodeId) s1.value = nodeId;
   if (s2 && s2.value !== nodeId) s2.value = nodeId;
+  if (s3 && s3.value !== nodeId) s3.value = nodeId;
 
   if (document.getElementById('navigation-section').classList.contains('active')) {
     fetchCampusRoute();
   }
   if (document.getElementById('orders-section').classList.contains('active')) {
     updateOrdersDepartureCard();
+  }
+  const cartModal = document.getElementById('cart-modal');
+  if (cartModal && !cartModal.classList.contains('hidden') && state.cart.length > 0) {
+    updateCartPrepEstimate();
+  }
+}
+
+function formatWalkTimeDisplay(routeData, walkData) {
+  if (routeData && routeData.alreadyAtDestination) {
+    return '0 mins (Already at Canteen)';
+  }
+  if (walkData && walkData.allConfigured) {
+    const m = walkData.totalWalkMins;
+    return `~${m} ${m === 1 ? 'min' : 'mins'} walk`;
+  }
+  return 'Not configured yet';
+}
+
+async function refreshCampusMapWalkLabels() {
+  try {
+    const res = await fetch(`${API_BASE}/navigation/config`);
+    const data = await res.json();
+    if (!data.success || !Array.isArray(data.edges)) return;
+    data.edges.forEach(edge => {
+      const labelEl = document.getElementById(`edge-label-${edge.edge_key}`);
+      if (labelEl) {
+        labelEl.textContent = edge.walk_time_mins !== null ? `${edge.walk_time_mins}m` : '—';
+      }
+    });
+  } catch (e) {
+    // Keep default SVG labels if config endpoint fails
   }
 }
 
@@ -1800,10 +1840,17 @@ async function fetchCampusRoute() {
       depHtml = `<div class="departure-box dep-disabled">Add items to cart or place an order to see preparation &amp; departure recommendations.</div>`;
     }
 
+    const selectElSync = document.getElementById('campus-start-select');
+    if (selectElSync && selectElSync.value !== startNode) selectElSync.value = startNode;
+    refreshCampusMapWalkLabels();
+
+    const walkData = (estimateData && estimateData.walk) || routeData.walk;
+    const walkTimeDisplay = formatWalkTimeDisplay(routeData, walkData);
+
     detailsEl.innerHTML = `
       <div><strong>Start:</strong> ${routeData.start} &nbsp;|&nbsp; <strong>Destination:</strong> ${routeData.destination}</div>
       <div class="route-path-chips">${chipsHtml}</div>
-      <div class="route-weight-box">${routeData.weightLabel}</div>
+      <div class="route-weight-box">🚶 <strong>Time to Reach Canteen:</strong> ${walkTimeDisplay}</div>
       ${depHtml}
     `;
   } catch (err) {
@@ -1813,7 +1860,8 @@ async function fetchCampusRoute() {
 
 async function updateCartPrepEstimate() {
   const prepEl = document.getElementById('cart-prep-estimate');
-  if (!prepEl || state.cart.length === 0) return;
+  const walkEl = document.getElementById('cart-walk-estimate');
+  if (state.cart.length === 0) return;
 
   try {
     const res = await fetch(`${API_BASE}/orders/estimate`, {
@@ -1827,7 +1875,10 @@ async function updateCartPrepEstimate() {
       })
     });
     const data = await res.json();
-    if (data.success && data.prep) {
+    if (walkEl && data.success) {
+      walkEl.textContent = formatWalkTimeDisplay(data.route, data.walk);
+    }
+    if (prepEl && data.success && data.prep) {
       const p = data.prep;
       if (p.configuredCount === 0) {
         prepEl.textContent = 'Not Configured';
@@ -1839,7 +1890,8 @@ async function updateCartPrepEstimate() {
       prepEl.title = p.explanation || '';
     }
   } catch (e) {
-    prepEl.textContent = 'Unavailable';
+    if (walkEl) walkEl.textContent = 'Unavailable';
+    if (prepEl) prepEl.textContent = 'Unavailable';
   }
 }
 
@@ -1877,15 +1929,13 @@ async function updateOrdersDepartureCard() {
       ? 'dep-ready'
       : (d.available ? 'dep-wait' : 'dep-disabled');
 
-    const walkTimeText = r.alreadyAtDestination
-      ? '0 min (Already at Canteen)'
-      : (w && w.allConfigured ? `~${w.totalWalkMins} min walk` : 'Not configured yet (Admin can set walking times)');
+    const walkTimeText = formatWalkTimeDisplay(r, w);
 
     container.innerHTML = `
       <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px; margin-bottom:10px;">
         <div><strong>Active Order #${activeOrder.order_id}</strong> (<span class="status-badge status-${activeOrder.status}">${activeOrder.status}</span>)</div>
         <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-          <span><strong>Route:</strong> ${r.path.join(' → ')} &nbsp;•&nbsp; <strong>Walk Time:</strong> ${walkTimeText}</span>
+          <span><strong>Route:</strong> ${r.path.join(' → ')} &nbsp;•&nbsp; <strong>Time to Reach Canteen:</strong> ${walkTimeText}</span>
           <button class="btn btn-sm btn-secondary" onclick="showSection('navigation-section')">🗺️ View on Map</button>
         </div>
       </div>
@@ -1966,6 +2016,7 @@ async function saveWalkTimesConfig() {
     const data = await res.json();
     if (data.success) {
       showToast('Walking times and safety buffer saved!', 'success');
+      refreshCampusMapWalkLabels();
     } else {
       showToast(data.error || 'Failed to save walking times', 'error');
     }

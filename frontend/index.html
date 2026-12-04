@@ -416,7 +416,7 @@
           </button>
           <div>
             <h2>Campus Navigation to Canteen (C++ Graph &amp; Dijkstra)</h2>
-            <p>Click any campus node or select a starting location to compute the minimum-weight route in C++</p>
+            <p>Click any campus node or select a starting location to see the shortest route &amp; time to reach the Canteen</p>
           </div>
         </div>
         <div class="campus-controls">
@@ -451,18 +451,18 @@
               <line id="edge-B2-CANTEEN" class="campus-edge" x1="550" y1="375" x2="810" y2="225" />
             </g>
 
-            <!-- Edge Weights (Relative Graph Weights, not metres) -->
+            <!-- Edge Walk Times in Minutes (dynamically synced from campus_walk_times) -->
             <g class="campus-weights">
-              <text class="edge-weight-label" x="166" y="142">2</text>
-              <text class="edge-weight-label" x="355" y="76">3</text>
-              <text class="edge-weight-label" x="230" y="208">3</text>
-              <text class="edge-weight-label" x="392" y="148">4</text>
-              <text class="edge-weight-label" x="585" y="76">1</text>
-              <text class="edge-weight-label" x="768" y="148">3</text>
-              <text class="edge-weight-label" x="445" y="238">3</text>
-              <text class="edge-weight-label" x="680" y="238">6</text>
-              <text class="edge-weight-label" x="566" y="328">1</text>
-              <text class="edge-weight-label" x="692" y="316">5</text>
+              <text id="edge-label-B1-SA" class="edge-weight-label" x="166" y="142">1m</text>
+              <text id="edge-label-SA-B3" class="edge-weight-label" x="355" y="76">2m</text>
+              <text id="edge-label-B1-BC" class="edge-weight-label" x="230" y="208">1m</text>
+              <text id="edge-label-BC-B3" class="edge-weight-label" x="392" y="148">2m</text>
+              <text id="edge-label-B3-B4" class="edge-weight-label" x="585" y="76">2m</text>
+              <text id="edge-label-B4-CANTEEN" class="edge-weight-label" x="768" y="148">3m</text>
+              <text id="edge-label-BC-KC" class="edge-weight-label" x="445" y="238">2m</text>
+              <text id="edge-label-KC-CANTEEN" class="edge-weight-label" x="680" y="238">4m</text>
+              <text id="edge-label-KC-B2" class="edge-weight-label" x="566" y="328">1m</text>
+              <text id="edge-label-B2-CANTEEN" class="edge-weight-label" x="692" y="316">3m</text>
             </g>
 
             <!-- 8 Confirmed Campus Nodes -->
@@ -563,6 +563,23 @@
           <p class="field-hint" style="font-size: 11px; margin-top: 4px;">Status will be tracked as <strong>Pending</strong> until verified by staff.</p>
         </div>
 
+        <div class="cart-summary-row" style="align-items: center;">
+          <span>Your Location:</span>
+          <select id="cart-start-node" class="nav-select-inline" style="padding: 4px 8px; font-size: 12px;" onchange="onStartLocationChange(this.value)">
+            <option value="B1">B1 - Building 1 (CS)</option>
+            <option value="SA">SA - Sharad Arena</option>
+            <option value="B3">B3 - Building 3</option>
+            <option value="B4">B4 - Building 4</option>
+            <option value="BC">BC - Boat Club</option>
+            <option value="KC">KC - Kiosk Coffee</option>
+            <option value="B2">B2 - Building 2 (AIML)</option>
+            <option value="CANTEEN">CANTEEN - At Canteen</option>
+          </select>
+        </div>
+        <div class="cart-summary-row">
+          <span>Time to Reach Canteen:</span>
+          <span id="cart-walk-estimate" class="field-hint" style="margin:0; font-weight:700;">—</span>
+        </div>
         <div class="cart-summary-row">
           <span>Est. Prep Time:</span>
           <span id="cart-prep-estimate" class="field-hint" style="margin:0; font-weight:700;">—</span>

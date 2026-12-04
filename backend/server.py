@@ -289,20 +289,20 @@ def ensure_pg_schema():
                     cur.execute("SELECT setval(pg_get_serial_sequence('orders', 'order_id'), COALESCE((SELECT MAX(order_id) FROM orders), 1))")
                     cur.execute("SELECT setval(pg_get_serial_sequence('order_items', 'item_id'), COALESCE((SELECT MAX(item_id) FROM order_items), 1))")
 
-                # Seed 10 confirmed campus edges (walk_time_mins starts NULL until configured by Admin)
+                # Seed 10 confirmed campus edges with default walking times (customizable by Admin)
                 cur.execute(
                     """
                     INSERT INTO campus_walk_times (edge_key, from_node, to_node, graph_weight, walk_time_mins) VALUES
-                        ('B1-SA', 'B1', 'SA', 2, NULL),
-                        ('SA-B3', 'SA', 'B3', 3, NULL),
-                        ('B1-BC', 'B1', 'BC', 3, NULL),
-                        ('BC-B3', 'BC', 'B3', 4, NULL),
-                        ('B3-B4', 'B3', 'B4', 1, NULL),
-                        ('B4-CANTEEN', 'B4', 'CANTEEN', 3, NULL),
-                        ('BC-KC', 'BC', 'KC', 3, NULL),
-                        ('KC-CANTEEN', 'KC', 'CANTEEN', 6, NULL),
-                        ('KC-B2', 'KC', 'B2', 1, NULL),
-                        ('B2-CANTEEN', 'B2', 'CANTEEN', 5, NULL)
+                        ('B1-SA', 'B1', 'SA', 2, 1),
+                        ('SA-B3', 'SA', 'B3', 3, 2),
+                        ('B1-BC', 'B1', 'BC', 3, 1),
+                        ('BC-B3', 'BC', 'B3', 4, 2),
+                        ('B3-B4', 'B3', 'B4', 1, 2),
+                        ('B4-CANTEEN', 'B4', 'CANTEEN', 3, 3),
+                        ('BC-KC', 'BC', 'KC', 3, 2),
+                        ('KC-CANTEEN', 'KC', 'CANTEEN', 6, 4),
+                        ('KC-B2', 'KC', 'B2', 1, 1),
+                        ('B2-CANTEEN', 'B2', 'CANTEEN', 5, 3)
                     ON CONFLICT (edge_key) DO NOTHING
                     """
                 )
@@ -739,7 +739,9 @@ class CanteenApiHandler(http.server.SimpleHTTPRequestHandler):
                     if not start_node:
                         self.send_json_response({"success": False, "message": "Starting node is required"}, 400)
                         return
-                    cpp_result = run_cpp_nav([start_node])
+                    walk_spec, _ = get_walk_spec_and_buffer()
+                    cpp_args = [start_node] + (["--walk", walk_spec] if walk_spec else [])
+                    cpp_result = run_cpp_nav(cpp_args)
                     status_code = 200 if cpp_result.get("success") else 400
                     self.send_json_response(cpp_result, status_code)
 

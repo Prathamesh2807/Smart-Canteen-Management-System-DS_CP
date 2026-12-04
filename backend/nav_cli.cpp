@@ -1,4 +1,5 @@
 #include <iostream>
+#include <sstream>
 #include <string>
 #include <cstdlib>
 #include "data_structures/CampusGraph.h"
@@ -19,22 +20,46 @@ string escapeJsonStr(string s) {
     return out;
 }
 
-void printRouteJson(RouteResult res) {
+void printRouteWithWalkJson(RouteResult res, WalkSummary walk) {
+    string timeLabel = "Walking time not configured yet";
+    if (res.alreadyAtDestination) {
+        timeLabel = "Estimated Time to Reach Canteen: 0 mins (Already at Canteen)";
+    } else if (walk.allConfigured) {
+        ostringstream tss;
+        tss << "Estimated Time to Reach Canteen: ~" << walk.totalWalkMins
+            << (walk.totalWalkMins == 1 ? " min walk" : " mins walk");
+        timeLabel = tss.str();
+    }
+
     cout << "{";
     cout << "\"success\":" << (res.found ? "true" : "false") << ",";
     cout << "\"alreadyAtDestination\":" << (res.alreadyAtDestination ? "true" : "false") << ",";
     cout << "\"start\":\"" << escapeJsonStr(res.startId) << "\",";
     cout << "\"destination\":\"" << escapeJsonStr(res.destinationId) << "\",";
     cout << "\"totalWeight\":" << res.totalWeight << ",";
-    cout << "\"weightLabel\":\"Approximate Route Weight: " << res.totalWeight << "\",";
+    cout << "\"weightLabel\":\"" << escapeJsonStr(timeLabel) << "\",";
+    cout << "\"timeLabel\":\"" << escapeJsonStr(timeLabel) << "\",";
     cout << "\"message\":\"" << escapeJsonStr(res.message) << "\",";
     cout << "\"path\":[";
     for (int i = 0; i < res.pathLength; i++) {
         cout << "\"" << escapeJsonStr(res.path[i]) << "\"";
         if (i < res.pathLength - 1) cout << ",";
     }
-    cout << "]";
+    cout << "],";
+    cout << "\"walk\":{";
+    cout << "\"allConfigured\":" << (walk.allConfigured ? "true" : "false") << ",";
+    cout << "\"totalWalkMins\":" << walk.totalWalkMins << ",";
+    cout << "\"missingEdge\":\"" << escapeJsonStr(walk.missingEdge) << "\"";
     cout << "}";
+    cout << "}";
+}
+
+void printRouteJson(RouteResult res) {
+    WalkSummary emptyWalk;
+    emptyWalk.allConfigured = false;
+    emptyWalk.totalWalkMins = 0;
+    emptyWalk.missingEdge = "";
+    printRouteWithWalkJson(res, emptyWalk);
 }
 
 void applyWalkConfig(CampusGraph& campus, string walkSpec) {
@@ -80,7 +105,7 @@ int parseItemsSpec(string itemsSpec, PrepItemInput items[]) {
 void printEstimateJson(RouteResult route, WalkSummary walk, PrepEstimateResult prep, DepartureResult dep) {
     cout << "{";
     cout << "\"route\":";
-    printRouteJson(route);
+    printRouteWithWalkJson(route, walk);
     cout << ",";
     cout << "\"walk\":{";
     cout << "\"allConfigured\":" << (walk.allConfigured ? "true" : "false") << ",";
@@ -153,8 +178,17 @@ int main(int argc, char* argv[]) {
     }
 
     if (argc >= 2) {
-        RouteResult res = campus.findShortestRouteToCanteen(argv[1]);
-        printRouteJson(res);
+        string startId = argv[1];
+        string walkSpec = "";
+        for (int i = 2; i < argc - 1; i++) {
+            if (string(argv[i]) == "--walk") {
+                walkSpec = argv[++i];
+            }
+        }
+        applyWalkConfig(campus, walkSpec);
+        RouteResult res = campus.findShortestRouteToCanteen(startId);
+        WalkSummary walk = campus.calculatePathWalkTime(res.path, res.pathLength);
+        printRouteWithWalkJson(res, walk);
         cout << endl;
         return res.found ? 0 : 1;
     }
